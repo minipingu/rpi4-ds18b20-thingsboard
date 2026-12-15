@@ -53,11 +53,12 @@ Proyek Python siap pakai untuk membaca sensor suhu digital **DS18B20** (serta ke
   - [4. Verifikasi Data Masuk di Latest Telemetry](#4-verifikasi-data-masuk-di-latest-telemetry)
   - [5. Membuat Dashboard Grafik dan Gauge Real-Time](#5-membuat-dashboard-grafik-dan-gauge-real-time)
   - [6. Opsional Membuat Alarm Suhu Tinggi](#6-opsional-membuat-alarm-suhu-tinggi)
-- [Instalasi dan Menjalankan Kode Python](#instalasi-dan-menjalankan-kode-python)
-  - [Setup Virtual Environment dan Dependensi](#setup-virtual-environment-dan-dependensi)
-  - [Konfigurasi File .env](#konfigurasi-file-env)
-  - [Perintah Menjalankan Script dan Opsi CLI](#perintah-menjalankan-script-dan-opsi-cli)
-  - [Menjalankan Otomatis Saat Boot dengan systemd](#menjalankan-otomatis-saat-boot-dengan-systemd)
+- [Menjalankan Kode di Thonny IDE (Tanpa File .env)](#menjalankan-kode-di-thonny-ide-tanpa-file-env)
+  - [1. Instal Paket paho-mqtt untuk Thonny](#1-instal-paket-paho-mqtt-untuk-thonny)
+  - [2. Edit Variabel ThingsBoard Langsung di Atas Kode](#2-edit-variabel-thingsboard-langsung-di-atas-kode)
+  - [3. Keterangan Jika Menggunakan Server ThingsBoard Berbeda](#3-keterangan-jika-menggunakan-server-thingsboard-berbeda)
+  - [4. Klik Run di Thonny dan Mode Belajar](#4-klik-run-di-thonny-dan-mode-belajar)
+  - [Opsional: Menjalankan Lewat Terminal atau Otomatis Saat Boot](#opsional-menjalankan-lewat-terminal-atau-otomatis-saat-boot)
 - [Troubleshooting Masalah Umum](#troubleshooting-masalah-umum)
 - [Struktur Direktori Proyek](#struktur-direktori-proyek)
 
@@ -139,11 +140,11 @@ Sebelum menyambungkan sensor dan menjalankan kode, pastikan seluruh prasyarat pe
 ### 2. Persiapan Sistem Operasi dan Paket Raspberry Pi 4
 
 1. Pastikan Raspberry Pi 4 menjalankan **Raspberry Pi OS** (*Bookworm* Debian 12 atau *Bullseye* Debian 11) dan sudah terhubung ke internet (Wi-Fi atau Ethernet).
-2. Buka terminal Raspberry Pi 4 (langsung atau via SSH) lalu perbarui paket dasar serta instal Python 3 + `venv` + `git`:
+2. Buka terminal Raspberry Pi 4 lalu pastikan Python 3, paket MQTT (`python3-paho-mqtt`), **Thonny IDE**, dan `git` sudah terpasang:
 
    ```bash
    sudo apt update
-   sudo apt install -y python3 python3-pip python3-venv git
+   sudo apt install -y python3 python3-paho-mqtt thonny git
    ```
 
 3. Pastikan waktu sistem Raspberry Pi 4 tersinkronisasi NTP (penting agar *timestamp* data di ThingsBoard akurat dan sertifikat TLS tidak ditolak):
@@ -303,9 +304,9 @@ Apabila **GPIO 17** juga sedang terpakai di Raspberry Pi 4 Anda dan Anda ingin m
    ```ini
    dtoverlay=w1-gpio,gpiopin=27
    ```
-3. **Variabel `W1_GPIO_PIN` pada file `.env` proyek Python**:
-   ```ini
-   W1_GPIO_PIN=27
+3. **Variabel `W1_GPIO_PIN` di bagian paling atas kode `ds18b20_thingsboard.py`**:
+   ```python
+   W1_GPIO_PIN = 27
    ```
 
 ### Verifikasi Pin 1-Wire dan Sensor Terbaca di Linux
@@ -356,13 +357,16 @@ Bagian ini menjabarkan langkah demi langkah menyiapkan ThingsBoard dari nol hing
 
 ### 1. Menyiapkan Server atau Akun ThingsBoard
 
-Pilih salah satu opsi server ThingsBoard berikut:
+Proyek ini secara default sudah dikonfigurasi menggunakan server **ThingsBoard Cloud Europe (EU)**:
 
-- **Opsi 1 — ThingsBoard Demo / Cloud (Paling Cepat, Tanpa Instal Server)**:
-  - Buat akun gratis di **https://demo.thingsboard.io/signup** atau *free trial* di **https://thingsboard.cloud/signup**, lalu login.
-  - Host yang digunakan nanti di `.env`: `demo.thingsboard.io` atau `thingsboard.cloud`.
-- **Opsi 2 — Self-Hosted ThingsBoard CE via Docker (Di PC/VPS/Server Lokal)**:
-  Jika Anda ingin menjalankan server ThingsBoard sendiri dengan Docker:
+- **Opsi 1 — ThingsBoard Cloud Europe / EU (Default Kode Ini)**:
+  - Buat akun atau login di **https://eu.thingsboard.cloud/signup** (Dashboard: **https://eu.thingsboard.cloud**).
+  - Endpoint resmi ThingsBoard EU yang sudah dipasang langsung di bagian atas `ds18b20_thingsboard.py`:
+    - **`THINGSBOARD_HOST`**: `"mqtt.eu.thingsboard.cloud"` (Port `1883` / TLS `8883`)
+    - **`THINGSBOARD_SERVER_URL`**: `"https://eu.thingsboard.cloud"`
+- **Opsi 2 — Jika Memakai Server ThingsBoard Lain (Cloud US / Live Demo / Docker Lokal)**:
+  - Lihat tabel lengkap pada bagian **[Keterangan Jika Menggunakan Server ThingsBoard Berbeda](#3-keterangan-jika-menggunakan-server-thingsboard-berbeda)** di bawah.
+  - Jika ingin menjalankan server ThingsBoard sendiri secara lokal dengan Docker:
 
   ```bash
   docker run -d \
@@ -375,11 +379,8 @@ Pilih salah satu opsi server ThingsBoard berikut:
     thingsboard/tb-postgres
   ```
 
-  - Buka browser ke `http://<IP_SERVER_ANDA>:8080`.
-  - Login akun Tenant Admin default:
-    - **Username**: `tenant@thingsboard.org`
-    - **Password**: `tenant`
-  - Host yang digunakan nanti di `.env`: `<IP_SERVER_ANDA>` (port MQTT `1883`, atau port HTTP `8080`).
+  - Buka browser ke `http://<IP_SERVER_ANDA>:8080` (Login default: `tenant@thingsboard.org` / `tenant`).
+  - Ubah variabel di bagian atas `ds18b20_thingsboard.py` menjadi `THINGSBOARD_HOST = "<IP_SERVER_ANDA>"` dan `THINGSBOARD_SERVER_URL = "http://<IP_SERVER_ANDA>:8080"`.
 
 ### 2. Membuat Device Baru di ThingsBoard
 
@@ -395,11 +396,11 @@ Pilih salah satu opsi server ThingsBoard berikut:
 
 1. Pada daftar **Devices**, klik baris **`RPi4-DS18B20-GPIO17`** yang baru saja dibuat untuk membuka panel detail di sisi kanan.
 2. Klik tombol **Copy access token** (atau klik **Manage credentials**, pastikan *Credentials type* adalah **Access token**, lalu salin nilai tokennya).
-3. Simpan token tersebut — token ini akan dimasukkan ke variabel `THINGSBOARD_TOKEN` pada file `.env` di Raspberry Pi 4.
+3. Simpan token tersebut — token ini langsung dimasukkan ke variabel **`THINGSBOARD_TOKEN`** di bagian paling atas file `ds18b20_thingsboard.py`.
 
 ### 4. Verifikasi Data Masuk di Latest Telemetry
 
-Setelah script Python dijalankan (lihat bagian [Instalasi dan Menjalankan Kode Python](#instalasi-dan-menjalankan-kode-python) di bawah), script akan mengirimkan payload JSON berikut ke ThingsBoard:
+Setelah script Python dijalankan di Thonny (lihat bagian [Menjalankan Kode di Thonny IDE](#menjalankan-kode-di-thonny-ide-tanpa-file-env) di bawah), script akan mengirimkan payload JSON berikut ke ThingsBoard:
 
 ```json
 {
@@ -462,131 +463,111 @@ Jika Anda ingin ThingsBoard memunculkan alarm otomatis ketika suhu melampaui bat
 
 ---
 
-## Instalasi dan Menjalankan Kode Python
+## Menjalankan Kode di Thonny IDE (Tanpa File .env)
 
-### Setup Virtual Environment dan Dependensi
+Proyek ini dirancang sederhana untuk keperluan belajar — **tidak memerlukan file `.env`**. Seluruh konfigurasi ThingsBoard dan sensor langsung ditulis pada variabel di bagian paling atas file [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py) dan siap dijalankan lewat **Thonny Python IDE** di Raspberry Pi 4.
 
-Pada Raspberry Pi OS terbaru (*Bookworm*), instalasi `pip` global dibatasi oleh kebijakan PEP 668 (`externally-managed-environment`). Gunakan **Virtual Environment (`venv`)** berikut agar rapi dan bebas error:
+### 1. Instal Paket paho-mqtt untuk Thonny
 
-```bash
-# 1. Clone repository ini di Raspberry Pi 4
-git clone <URL_REPO_GITHUB_ANDA>
-cd rpi4-ds18b20-thingsboard
+Pilih **salah satu** cara paling mudah berikut di Raspberry Pi 4:
 
-# 2. Buat dan aktifkan Python virtual environment
-python3 -m venv venv
-source venv/bin/activate
+- **Cara Lewat Terminal Raspberry Pi (Paling Cepat untuk Thonny Bawaan OS):**
+  ```bash
+  sudo apt update
+  sudo apt install -y python3-paho-mqtt
+  ```
+- **Atau Langsung dari Menu Dalam Thonny IDE:**
+  1. Buka aplikasi **Thonny** (*Menu Raspberry -> Programming -> Thonny*).
+  2. Klik menu atas **Tools** -> **Manage packages...**
+  3. Ketik **`paho-mqtt`** di kotak pencarian -> klik **Search on PyPI** -> klik **Install**.
 
-# 3. Instal dependensi (paho-mqtt & python-dotenv)
-pip install --upgrade pip
-pip install -r requirements.txt
+### 2. Edit Variabel ThingsBoard Langsung di Atas Kode
+
+1. Buka file [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py) di **Thonny** (*File -> Open...*).
+2. Lihat bagian paling atas kode — ganti **`THINGSBOARD_TOKEN`** dengan Access Token dari device ThingsBoard Anda:
+
+```python
+THINGSBOARD_HOST = "mqtt.eu.thingsboard.cloud"               # Host MQTT ThingsBoard (Default: Server EU)
+THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"      # URL Server ThingsBoard (Default: Server EU)
+THINGSBOARD_TOKEN = "MASUKKAN_ACCESS_TOKEN_DEVICE_ANDA"      # <-- WAJIB GANTI DI SINI
+THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol: "mqtt" (default) atau "http"
+THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
+THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
+THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"
+THINGSBOARD_HTTP_TIMEOUT = 10
+
+# Konfigurasi Sensor Suhu DS18B20 (1-Wire pada Pin Selain GPIO 4)
+W1_GPIO_PIN = 17                                             # Nomor BCM GPIO selain 4 (17 = Pin Fisik 11)
+DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar ID sensor 28-xxxx terdeteksi otomatis
+READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+
+# Mode Belajar / Uji Coba di Thonny
+SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa sensor fisik
+DRY_RUN_MODE = False                                         # True = tes baca sensor di Shell Thonny tanpa ThingsBoard
 ```
 
-### Konfigurasi File .env
+### 3. Keterangan Jika Menggunakan Server ThingsBoard Berbeda
 
-Salin template `.env.example` menjadi `.env` lalu masukkan Access Token ThingsBoard Anda:
+Secara default, kode menggunakan **ThingsBoard Cloud Region Europe (EU)**. Jika akun ThingsBoard Anda dibuat di server/region yang berbeda, sesuaikan variabel **`THINGSBOARD_HOST`** dan **`THINGSBOARD_SERVER_URL`** di bagian atas kode sesuai tabel berikut:
+
+| Server ThingsBoard yang Digunakan | Nilai `THINGSBOARD_HOST` (MQTT) | Nilai `THINGSBOARD_SERVER_URL` (Web / HTTP) | Keterangan Tambahan |
+| :--- | :--- | :--- | :--- |
+| **ThingsBoard Cloud Europe / EU** *(Default)* | `"mqtt.eu.thingsboard.cloud"` *(atau `"eu.thingsboard.cloud"`)* | `"https://eu.thingsboard.cloud"` | Gunakan ini jika Anda login di `eu.thingsboard.cloud` |
+| **ThingsBoard Cloud US / North America** | `"mqtt.thingsboard.cloud"` *(atau `"thingsboard.cloud"`)* | `"https://thingsboard.cloud"` | Gunakan ini jika URL dashboard Anda `thingsboard.cloud` (tanpa `eu.`) |
+| **ThingsBoard Live Demo** | `"demo.thingsboard.io"` | `"https://demo.thingsboard.io"` | Jika port MQTT `1883` di server demo tertutup, ubah `THINGSBOARD_PROTOCOL = "http"` |
+| **ThingsBoard Lokal / Self-Hosted** *(Docker / Server Kampus)* | `"192.168.1.100"` *(ganti IP server)* | `"http://192.168.1.100:8080"` *(ganti IP & port)* | Pastikan RPi 4 berada di jaringan LAN/Wi-Fi yang sama dengan server |
+
+> [!WARNING]
+> **Pastikan Server Sesuai Lokasi Akun Anda!**
+> Device dan Access Token yang dibuat di **ThingsBoard EU (`eu.thingsboard.cloud`)** tidak terdaftar di server **US (`thingsboard.cloud`)** maupun **Demo (`demo.thingsboard.io`)**, begitu pula sebaliknya. Jika salah server, akan muncul pesan gagal autentikasi MQTT (`reason_code=4` atau `5` / *Not authorized*).
+
+### 4. Klik Run di Thonny dan Mode Belajar
+
+1. Simpan file di Thonny (`Ctrl + S`).
+2. Klik tombol hijau **Run (`▶`)** di toolbar atas Thonny (atau tekan tombol **`F5`**).
+3. Lihat panel **Shell** di bagian bawah Thonny — pembacaan suhu akan tampil setiap `5` detik:
+   ```text
+   2026-12-15 21:15:00 [INFO] Memulai pembaca DS18x20 | GPIO BCM=17 (Non-GPIO 4) | Protokol=MQTT | Interval=5.0s
+   2026-12-15 21:15:00 [INFO] Sensor DS18x20 terdeteksi di bus 1-Wire: 28-01204f8a9b1c
+   2026-12-15 21:15:01 [INFO] Terhubung ke ThingsBoard MQTT (mqtt.eu.thingsboard.cloud:1883)
+   2026-12-15 21:15:01 [INFO] Sensor=28-01204f8a9b1c | GPIO=17 | Suhu=28.38 °C (83.08 °F) -> ThingsBoard (mqtt.eu.thingsboard.cloud)
+   ```
+4. Untuk menghentikan program, klik tombol merah **Stop (`■`)** di Thonny atau tekan `Ctrl + C` di panel Shell.
+
+> [!TIP]
+> **Tips Belajar Bertahap di Thonny:**
+> - **Ingin mengetes rangkaian sensor DS18B20 dulu sebelum membuat akun ThingsBoard?** Ubah `DRY_RUN_MODE = True` di atas kode lalu klik **Run (`▶`)**. Suhu akan tampil di Shell Thonny tanpa terhubung ke internet.
+> - **Ingin mengetes dashboard ThingsBoard dulu sebelum merangkai sensor fisik?** Ubah `SIMULATE_MODE = True` di atas kode (dengan `THINGSBOARD_TOKEN` sudah terisi) lalu klik **Run (`▶`)**.
+
+### Opsional: Menjalankan Lewat Terminal atau Otomatis Saat Boot
+
+Selain lewat Thonny, file `ds18b20_thingsboard.py` juga tetap bisa dijalankan langsung dari terminal Raspberry Pi 4:
 
 ```bash
-cp .env.example .env
-nano .env
+python3 ds18b20_thingsboard.py
 ```
 
-Isi file `.env`:
+Jika suatu saat ingin menjalankannya otomatis di latar belakang saat Raspberry Pi 4 menyala (`systemd`), buat service `/etc/systemd/system/ds18b20-thingsboard.service`:
 
 ```ini
-THINGSBOARD_HOST=demo.thingsboard.io
-THINGSBOARD_PROTOCOL=mqtt
-THINGSBOARD_PORT=1883
-THINGSBOARD_USE_TLS=false
-THINGSBOARD_TOKEN=MASUKKAN_ACCESS_TOKEN_THINGSBOARD_ANDA_DI_SINI
-W1_GPIO_PIN=17
-DS18_SENSOR_ID=
-READ_INTERVAL=5
+[Unit]
+Description=DS18B20 (GPIO 17) Telemetry Publisher to ThingsBoard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/rpi4-ds18b20-thingsboard
+ExecStart=/usr/bin/python3 /home/pi/rpi4-ds18b20-thingsboard/ds18b20_thingsboard.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-*(Catatan: File `.env` sudah masuk di `.gitignore` sehingga Access Token rahasia Anda aman dan tidak akan ikut ter-push ke GitHub).*
-
-### Perintah Menjalankan Script dan Opsi CLI
-
-Pastikan virtual environment aktif (`source venv/bin/activate`), lalu pilih mode eksekusi sesuai kebutuhan:
-
-1. **Menjalankan Normal (Baca Sensor DS18B20 di GPIO 17 & Kirim ke ThingsBoard):**
-
-   ```bash
-   python3 ds18b20_thingsboard.py
-   ```
-
-2. **Uji Baca Sensor Saja Tanpa Mengirim ke ThingsBoard (`--dry-run`):**
-
-   ```bash
-   python3 ds18b20_thingsboard.py --dry-run
-   ```
-
-3. **Uji Koneksi ThingsBoard Tanpa Sensor Fisik / dari Laptop (`--simulate`):**
-
-   ```bash
-   python3 ds18b20_thingsboard.py --simulate
-   ```
-
-4. **Menggunakan Protokol HTTP/HTTPS (Jika Port MQTT 1883 Diblokir Firewall):**
-
-   ```bash
-   # Ke ThingsBoard Cloud / Demo via HTTPS (port 443):
-   python3 ds18b20_thingsboard.py --protocol http --tls --port 443
-
-   # Ke ThingsBoard Lokal via HTTP (port 8080):
-   python3 ds18b20_thingsboard.py --host 192.168.1.100 --protocol http --port 8080
-   ```
-
-5. **Melihat Seluruh Parameter CLI:**
-
-   ```bash
-   python3 ds18b20_thingsboard.py --help
-   ```
-
-### Menjalankan Otomatis Saat Boot dengan systemd
-
-Agar script berjalan otomatis di latar belakang setiap kali Raspberry Pi 4 menyala (dan *auto-restart* jika jaringan sempat putus):
-
-1. Buat file service `systemd` (sesuaikan `/home/pi/rpi4-ds18b20-thingsboard` dan `User=pi` dengan username Raspberry Pi Anda):
-
-   ```bash
-   sudo nano /etc/systemd/system/ds18b20-thingsboard.service
-   ```
-
-2. Tempelkan konfigurasi berikut:
-
-   ```ini
-   [Unit]
-   Description=DS18B20 (GPIO 17) Telemetry Publisher to ThingsBoard
-   After=network-online.target
-   Wants=network-online.target
-
-   [Service]
-   Type=simple
-   User=pi
-   WorkingDirectory=/home/pi/rpi4-ds18b20-thingsboard
-   ExecStart=/home/pi/rpi4-ds18b20-thingsboard/venv/bin/python /home/pi/rpi4-ds18b20-thingsboard/ds18b20_thingsboard.py
-   Restart=always
-   RestartSec=10
-
-   [Install]
-   WantedBy=multi-user.target
-   ```
-
-3. Aktifkan dan jalankan service:
-
-   ```bash
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now ds18b20-thingsboard.service
-   sudo systemctl status ds18b20-thingsboard.service
-   ```
-
-4. Untuk melihat log pembacaan suhu secara *live*:
-
-   ```bash
-   journalctl -u ds18b20-thingsboard.service -f
-   ```
+Lalu aktifkan dengan `sudo systemctl daemon-reload && sudo systemctl enable --now ds18b20-thingsboard.service`.
 
 ---
 
@@ -599,8 +580,9 @@ Agar script berjalan otomatis di latar belakang setiap kali Raspberry Pi 4 menya
 | Tidak ada folder `28-xxxx`, malah muncul `00-800000000000` yang berubah-ubah | Resistor pull-up `4.7 kΩ` belum terpasang atau longgar, atau salah colok pin GPIO | Pastikan resistor `4.7 kΩ` terhubung kuat antara `3.3V` (Pin 1) dan `GPIO 17` (Pin 11), serta kabel DATA benar di **Pin Fisik 11** |
 | Sensor terasa sangat panas saat disentuh | Kaki `VDD` dan `GND` terbalik pada kemasan TO-92 | **Segera cabut daya!** Cek kembali orientasi sisi datar sensor DS18B20: Kiri = `GND`, Tengah = `DQ`, Kanan = `VDD (3.3V)` |
 | Nilai suhu terbaca `85.0 °C` terus-menerus | Tegangan `VDD` sensor drop / kabel VCC putus sehingga masuk *parasitic power* tidak stabil | Cek sambungan kabel Merah dari `Pin 1 (3.3V)` ke kaki `VDD` sensor |
-| Error `Gagal autentikasi/koneksi MQTT (reason_code=4 atau 5)` | `THINGSBOARD_TOKEN` salah atau salah server (`demo.thingsboard.io` vs `thingsboard.cloud`) | Salin ulang **Access Token** dari menu *Devices -> Manage credentials* dan pastikan `THINGSBOARD_HOST` sesuai |
-| Koneksi MQTT *timeout* padahal internet aktif | Jaringan Wi-Fi kampus/kantor memblokir port TCP `1883` | Ubah `.env` menjadi `THINGSBOARD_PROTOCOL=http`, `THINGSBOARD_USE_TLS=true`, dan `THINGSBOARD_PORT=443` |
+| Error `Gagal autentikasi/koneksi MQTT (reason_code=4 atau 5)` | `THINGSBOARD_TOKEN` salah atau server di kode berbeda dengan tempat akun dibuat (mis. EU vs US vs Demo) | Cek URL dashboard ThingsBoard Anda lalu sesuaikan `THINGSBOARD_HOST` & `THINGSBOARD_TOKEN` di bagian atas `ds18b20_thingsboard.py` |
+| Error `Paket 'paho-mqtt' belum terinstal` di Thonny | Paket `paho-mqtt` belum terpasang di interpreter Python Thonny | Di Thonny klik **Tools -> Manage packages -> `paho-mqtt` -> Install**, atau jalankan `sudo apt install -y python3-paho-mqtt` |
+| Koneksi MQTT *timeout* padahal internet aktif | Jaringan Wi-Fi kampus/sekolah memblokir port TCP `1883` | Ubah `THINGSBOARD_PROTOCOL = "http"` di bagian atas `ds18b20_thingsboard.py` (otomatis memakai HTTPS port `443`) |
 
 ---
 
@@ -608,10 +590,9 @@ Agar script berjalan otomatis di latar belakang setiap kali Raspberry Pi 4 menya
 
 ```text
 rpi4-ds18b20-thingsboard/
-├── ds18b20_thingsboard.py   # Script utama pembaca DS18x20 (Non-GPIO 4) & publisher ThingsBoard
+├── ds18b20_thingsboard.py   # Script Python siap jalankan di Thonny (variabel langsung di atas kode)
 ├── wiring_diagram.svg       # Gambar skema visual wiring RPi 4 + DS18B20 di GPIO 17 (Pin 11)
-├── requirements.txt         # Daftar paket Python (paho-mqtt, python-dotenv)
-├── .env.example             # Template konfigurasi host, token ThingsBoard, dan GPIO pin
-├── .gitignore               # Mencegah file rahasia (.env) & cache Python ter-push ke GitHub
-└── README.md                # Dokumentasi lengkap proyek, wiring, 1-Wire, dan setup ThingsBoard
+├── requirements.txt         # Daftar paket Python (paho-mqtt)
+├── .gitignore               # Daftar file cache Python yang diabaikan Git
+└── README.md                # Dokumentasi lengkap 1-Wire non-GPIO4, Thonny, dan ThingsBoard
 ```

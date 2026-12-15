@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-Raspberry Pi 4 - DS18B20 (1-Wire pada Pin Selain GPIO 4) ke ThingsBoard
-=======================================================================
-Membaca sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825)
-menggunakan jalur 1-Wire pada GPIO kustom (default: GPIO 17 / Pin Fisik 11,
-BUKAN GPIO 4), lalu mengirimkan telemetri ke ThingsBoard via MQTT atau HTTP.
+Raspberry Pi 4 - DS18B20 (1-Wire Selain GPIO 4) ke ThingsBoard (Siap Jalankan di Thonny)
+========================================================================================
+Membaca sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825) pada
+Raspberry Pi 4 menggunakan jalur 1-Wire di pin selain GPIO 4 (default: GPIO 17 /
+Pin Fisik 11), lalu mengirim data suhu ke ThingsBoard (default: Server EU).
 
-Prasyarat 1-Wire pada Raspberry Pi 4 (GPIO 17):
+Cara Pakai di Thonny IDE (Raspberry Pi 4):
+  1. Buka file `ds18b20_thingsboard.py` ini di Thonny.
+  2. Ganti nilai `THINGSBOARD_TOKEN` di bawah dengan Access Token Device Anda.
+  3. Klik tombol hijau Run (▶) atau tekan F5.
+
+Prasyarat Wajib 1-Wire pada Raspberry Pi 4 (GPIO 17 - Selain GPIO 4):
   - Permanen : tambahkan `dtoverlay=w1-gpio,gpiopin=17` di
                `/boot/firmware/config.txt` (Bookworm) atau `/boot/config.txt` (Bullseye)
                lalu `sudo reboot`.
@@ -26,23 +31,59 @@ import ssl
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-# Muat .env menggunakan python-dotenv jika tersedia, atau parser bawaan jika tidak ada
-try:
-    from dotenv import load_dotenv  # type: ignore[import-not-found]
-except ImportError:
-    load_dotenv = None
+# ==============================================================================
+# KONFIGURASI UTAMA (UBAH LANGSUNG DI SINI LALU KLIK TOMBOL RUN ▶ DI THONNY)
+# ==============================================================================
+# Default menggunakan Server ThingsBoard Cloud Region Europe (EU).
+#
+# KETERANGAN JIKA MENGGUNAKAN SERVER THINGSBOARD YANG BERBEDA:
+# 1) ThingsBoard Cloud Europe / EU (Default):
+#      THINGSBOARD_HOST       = "mqtt.eu.thingsboard.cloud"   # (atau "eu.thingsboard.cloud")
+#      THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"
+#
+# 2) ThingsBoard Cloud US / North America (akun di thingsboard.cloud tanpa "eu."):
+#      THINGSBOARD_HOST       = "mqtt.thingsboard.cloud"      # (atau "thingsboard.cloud")
+#      THINGSBOARD_SERVER_URL = "https://thingsboard.cloud"
+#
+# 3) ThingsBoard Live Demo (akun di demo.thingsboard.io):
+#      THINGSBOARD_HOST       = "demo.thingsboard.io"
+#      THINGSBOARD_SERVER_URL = "https://demo.thingsboard.io"
+#      (Catatan: Jika port MQTT 1883 di server demo dibatasi, ubah THINGSBOARD_PROTOCOL = "http")
+#
+# 4) ThingsBoard Lokal / Self-Hosted (Docker / Server Kampus / PC Lokal):
+#      THINGSBOARD_HOST       = "192.168.1.100"               # Ganti dengan IP server ThingsBoard lokal
+#      THINGSBOARD_SERVER_URL = "http://192.168.1.100:8080"   # Ganti IP & port web ThingsBoard lokal
+# ==============================================================================
 
+THINGSBOARD_HOST = "mqtt.eu.thingsboard.cloud"               # Host MQTT ThingsBoard (Default: Server EU)
+THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"      # URL Server ThingsBoard (Default: Server EU)
+THINGSBOARD_TOKEN = "GANTI_DENGAN_ACCESS_TOKEN_DEVICE_ANDA"  # <-- WAJIB GANTI dengan Access Token Device Anda
+THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol: "mqtt" (default) atau "http"
+THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
+THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
+THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"           # Topic MQTT telemetri standar ThingsBoard
+THINGSBOARD_HTTP_TIMEOUT = 10                                # Batas waktu tunggu HTTP/HTTPS (detik)
+
+# Konfigurasi Sensor Suhu DS18B20 (1-Wire pada Pin Selain GPIO 4)
+W1_GPIO_PIN = 17                                             # Nomor BCM GPIO selain 4 (17 = Pin Fisik 11)
+DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar ID sensor 28-xxxx terdeteksi otomatis
+READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+
+# Mode Belajar / Uji Coba di Thonny (ubah ke True jika ingin mengetes bertahap)
+SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa perlu sensor fisik
+DRY_RUN_MODE = False                                         # True = tes baca sensor di Shell Thonny tanpa kirim ke ThingsBoard
+# ==============================================================================
 
 W1_BASE_DIR = "/sys/bus/w1/devices"
 # Prefix family code Dallas 1-Wire untuk keluarga sensor suhu DS18:
 # 28 = DS18B20, 10 = DS18S20 / DS1820, 22 = DS1822, 3b = DS1825, 42 = DS28EA00
 DS18_FAMILY_PREFIXES = ("28-", "10-", "22-", "3b-", "42-")
-THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"
 PLACEHOLDER_TOKEN = "GANTI_DENGAN_ACCESS_TOKEN_DEVICE_ANDA"
 
 logging.basicConfig(
@@ -61,27 +102,9 @@ def _handle_signal(signum: int, _frame: Any) -> None:
     _RUNNING = False
 
 
-def load_env_file(env_path: Path) -> None:
-    """Memuat variabel dari file .env tanpa wajib bergantung pada paket eksternal."""
-    if not env_path.is_file():
-        return
-    if load_dotenv is not None:
-        load_dotenv(dotenv_path=env_path, override=False)
-        return
-
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip("'").strip('"')
-        if key and key not in os.environ:
-            os.environ[key] = value
-
-
 @dataclass
 class AppConfig:
+    server_url: str
     host: str
     port: int
     token: str
@@ -207,19 +230,17 @@ class ThingsBoardPublisher:
 
         if not self.config.token or self.config.token == PLACEHOLDER_TOKEN:
             raise ValueError(
-                "THINGSBOARD_TOKEN belum diisi! Atur di file .env atau gunakan parameter --token "
-                "(atau jalankan dengan --dry-run untuk uji baca sensor tanpa ThingsBoard)."
+                "THINGSBOARD_TOKEN belum diisi! Ganti nilai THINGSBOARD_TOKEN di bagian paling atas "
+                "kode ds18b20_thingsboard.py dengan Access Token Device ThingsBoard Anda "
+                "(atau ubah DRY_RUN_MODE = True untuk uji baca sensor saja di Thonny)."
             )
 
         if self.config.protocol == "mqtt":
             self._connect_mqtt()
         elif self.config.protocol == "http":
-            scheme = "https" if self.config.use_tls else "http"
             logger.info(
-                "Menggunakan protokol HTTP ke %s://%s:%d/api/v1/<TOKEN>/telemetry",
-                scheme,
-                self.config.host,
-                self.config.port,
+                "Menggunakan protokol HTTP/HTTPS ke %s/api/v1/<TOKEN>/telemetry",
+                self._build_http_base_url(),
             )
         else:
             raise ValueError(f"Protokol tidak didukung: {self.config.protocol}")
@@ -229,8 +250,9 @@ class ThingsBoardPublisher:
             import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
         except ImportError as exc:
             raise RuntimeError(
-                "Paket 'paho-mqtt' belum terinstal. Jalankan: pip install -r requirements.txt "
-                "atau gunakan --protocol http"
+                "Paket 'paho-mqtt' belum terinstal. Di Thonny: klik menu Tools -> Manage packages -> "
+                "cari 'paho-mqtt' -> Install (atau di terminal: sudo apt install -y python3-paho-mqtt), "
+                "atau ubah THINGSBOARD_PROTOCOL = 'http'."
             ) from exc
 
         # Kompatibel penuh dengan paho-mqtt v2.x maupun v1.x
@@ -327,11 +349,14 @@ class ThingsBoardPublisher:
         else:
             self._publish_http(json_body)
 
-    def _publish_http(self, json_body: str) -> None:
+    def _build_http_base_url(self) -> str:
         scheme = "https" if self.config.use_tls else "http"
         default_port = 443 if self.config.use_tls else 80
         port_part = "" if self.config.port == default_port else f":{self.config.port}"
-        url = f"{scheme}://{self.config.host}{port_part}/api/v1/{self.config.token}/telemetry"
+        return f"{scheme}://{self.config.host}{port_part}"
+
+    def _publish_http(self, json_body: str) -> None:
+        url = f"{self._build_http_base_url()}/api/v1/{self.config.token}/telemetry"
 
         req = urllib.request.Request(
             url=url,
@@ -340,12 +365,12 @@ class ThingsBoardPublisher:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=THINGSBOARD_HTTP_TIMEOUT) as resp:
                 if resp.status not in (200, 201, 204):
                     raise RuntimeError(f"ThingsBoard HTTP mengembalikan status {resp.status}")
         except urllib.error.HTTPError as exc:
             raise RuntimeError(
-                f"HTTP Error {exc.code} saat kirim ke ThingsBoard ({exc.reason}). Cek Access Token & Port!"
+                f"HTTP Error {exc.code} saat kirim ke ThingsBoard ({exc.reason}). Cek Access Token & Server URL!"
             ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Gagal menghubungi server ThingsBoard ({url}): {exc.reason}") from exc
@@ -359,71 +384,80 @@ class ThingsBoardPublisher:
                 logger.debug("Gagal menutup koneksi MQTT: %s", exc)
 
 
-def parse_bool(val: str) -> bool:
-    return val.strip().lower() in ("1", "true", "yes", "on")
+def _extract_hostname(url_or_host: str) -> str:
+    """Mengekstrak hostname murni dari URL (misal https://eu.thingsboard.cloud -> eu.thingsboard.cloud)."""
+    cleaned = url_or_host.strip()
+    if "://" in cleaned:
+        parsed = urllib.parse.urlsplit(cleaned)
+        return parsed.hostname or cleaned
+    return cleaned.split("/")[0].split(":")[0]
 
 
 def build_config(argv: Optional[list[str]] = None) -> AppConfig:
-    script_dir = Path(__file__).resolve().parent
-    load_env_file(script_dir / ".env")
-
     parser = argparse.ArgumentParser(
         description="Pembaca Sensor Suhu DS18B20 Raspberry Pi 4 (Non-GPIO 4) ke ThingsBoard"
     )
     parser.add_argument(
+        "--server-url",
+        default=THINGSBOARD_SERVER_URL,
+        help=f"Server URL ThingsBoard untuk HTTP/HTTPS (default: {THINGSBOARD_SERVER_URL})",
+    )
+    parser.add_argument(
         "--host",
-        default=os.getenv("THINGSBOARD_HOST", "demo.thingsboard.io"),
-        help="Hostname/IP server ThingsBoard (default: demo.thingsboard.io)",
+        default=None,
+        help=f"Hostname/IP ThingsBoard (default MQTT: {THINGSBOARD_HOST})",
     )
     parser.add_argument(
         "--protocol",
         choices=("mqtt", "http"),
-        default=os.getenv("THINGSBOARD_PROTOCOL", "mqtt").lower(),
-        help="Protokol pengiriman telemetri: mqtt atau http (default: mqtt)",
+        default=THINGSBOARD_PROTOCOL.strip().lower(),
+        help=f"Protokol pengiriman telemetri: mqtt atau http (default: {THINGSBOARD_PROTOCOL})",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=None,
-        help="Port ThingsBoard (default otomatis: 1883 untuk MQTT, 8883 MQTT+TLS, 8080 HTTP, 443 HTTPS)",
+        help="Port ThingsBoard (otomatis: 1883 MQTT, 8883 MQTTS, 443 HTTPS, 8080 HTTP lokal)",
     )
     parser.add_argument(
         "--tls",
         action="store_true",
-        default=parse_bool(os.getenv("THINGSBOARD_USE_TLS", "false")),
-        help="Aktifkan TLS (MQTT port 8883 atau HTTPS)",
+        default=THINGSBOARD_USE_TLS,
+        help="Aktifkan TLS/SSL (MQTTS port 8883 atau HTTPS port 443)",
     )
     parser.add_argument(
         "--token",
-        default=os.getenv("THINGSBOARD_TOKEN", ""),
+        default=THINGSBOARD_TOKEN,
         help="Access Token Device ThingsBoard",
     )
     parser.add_argument(
         "--gpio-pin",
         type=int,
-        default=int(os.getenv("W1_GPIO_PIN", "17")),
-        help="Nomor BCM GPIO jalur DATA 1-Wire selain GPIO 4 (default: 17 / Pin Fisik 11)",
+        default=W1_GPIO_PIN,
+        help=f"Nomor BCM GPIO jalur DATA 1-Wire selain GPIO 4 (default: {W1_GPIO_PIN} / Pin Fisik 11)",
     )
     parser.add_argument(
         "--sensor-id",
-        default=os.getenv("DS18_SENSOR_ID", "") or None,
+        default=DS18_SENSOR_ID.strip() or None,
         help="ID sensor spesifik (contoh: 28-01204f8a9b1c). Kosongkan untuk auto-detect.",
     )
     parser.add_argument(
         "--interval",
         type=float,
-        default=float(os.getenv("READ_INTERVAL", "5")),
-        help="Interval pembacaan suhu dalam detik (default: 5)",
+        default=float(READ_INTERVAL),
+        help=f"Interval pembacaan suhu dalam detik (default: {READ_INTERVAL})",
     )
     parser.add_argument(
         "--simulate",
         action="store_true",
-        help="Simulasikan pembacaan suhu DS18B20 (berguna untuk uji koneksi ThingsBoard dari PC/tanpa sensor)",
+        default=SIMULATE_MODE,
+        help="Simulasikan pembacaan suhu DS18B20 tanpa sensor fisik",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Baca sensor dan tampilkan di terminal tanpa mengirim ke ThingsBoard",
+        default=DRY_RUN_MODE,
+        help="Baca sensor dan tampilkan di Shell/terminal tanpa mengirim ke ThingsBoard",
     )
     parser.add_argument(
         "--once",
@@ -436,24 +470,46 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
     if args.gpio_pin == 4:
         logger.warning(
             "PERINGATAN: Anda memilih GPIO 4, padahal konfigurasi proyek ini ditujukan untuk "
-            "pin SELAIN GPIO 4 (contoh: --gpio-pin 17)."
+            "pin SELAIN GPIO 4 (contoh: W1_GPIO_PIN = 17)."
         )
 
-    if args.port is not None:
-        resolved_port = args.port
-    elif os.getenv("THINGSBOARD_PORT"):
-        resolved_port = int(os.environ["THINGSBOARD_PORT"])
-    elif args.protocol == "mqtt":
-        resolved_port = 8883 if args.tls else 1883
+    if args.protocol == "mqtt":
+        raw_mqtt_target = args.host or THINGSBOARD_HOST or args.server_url
+        resolved_host = _extract_hostname(raw_mqtt_target)
+        use_tls = args.tls
+        if args.port is not None:
+            resolved_port = args.port
+        elif use_tls and THINGSBOARD_MQTT_PORT == 1883:
+            resolved_port = 8883
+        else:
+            resolved_port = THINGSBOARD_MQTT_PORT
     else:
-        resolved_port = 443 if args.tls else 8080
+        # Protokol HTTP / HTTPS: ambil skema, host, dan port otomatis dari THINGSBOARD_SERVER_URL
+        target_url = args.host if (args.host and "://" in args.host) else args.server_url
+        parsed_url = (
+            urllib.parse.urlsplit(target_url)
+            if "://" in target_url
+            else urllib.parse.urlsplit(f"{'https' if args.tls else 'http'}://{target_url}")
+        )
+        url_is_https = parsed_url.scheme.lower() == "https"
+        if args.host and "://" not in args.host:
+            resolved_host = _extract_hostname(args.host)
+            use_tls = args.tls
+            default_http_port = 443 if use_tls else 8080
+        else:
+            resolved_host = parsed_url.hostname or _extract_hostname(target_url)
+            use_tls = args.tls or url_is_https
+            default_http_port = parsed_url.port or (443 if use_tls else 80)
+
+        resolved_port = args.port if args.port is not None else default_http_port
 
     return AppConfig(
-        host=args.host,
+        server_url=args.server_url,
+        host=resolved_host,
         port=resolved_port,
         token=args.token.strip(),
         protocol=args.protocol,
-        use_tls=args.tls,
+        use_tls=use_tls,
         gpio_pin=args.gpio_pin,
         sensor_id=args.sensor_id,
         interval=max(1.0, args.interval),
@@ -464,6 +520,9 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    global _RUNNING
+    _RUNNING = True
+
     signal.signal(signal.SIGINT, _handle_signal)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _handle_signal)
@@ -489,6 +548,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     publisher = ThingsBoardPublisher(config)
     try:
         publisher.connect()
+    except KeyboardInterrupt:
+        logger.info("Dihentikan oleh pengguna (Stop / Ctrl+C).")
+        return 0
     except Exception as exc:  # noqa: BLE001
         logger.error("Gagal menginisialisasi koneksi ThingsBoard: %s", exc)
         return 1
@@ -525,7 +587,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     config.gpio_pin,
                     temp_c,
                     temp_f,
-                    "Terminal (Dry-Run)" if config.dry_run else f"ThingsBoard ({config.host})",
+                    "Shell Thonny (Dry-Run)" if config.dry_run else f"ThingsBoard ({config.host})",
                 )
             except DS18SensorError as exc:
                 logger.error("Kesalahan baca sensor DS18x20:\n%s", exc)
@@ -543,10 +605,11 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             elapsed = time.monotonic() - cycle_start
             sleep_remaining = max(0.0, config.interval - elapsed)
-            # Tidur bertahap agar Ctrl+C langsung merespons tanpa menunggu interval penuh
             end_sleep = time.monotonic() + sleep_remaining
             while _RUNNING and time.monotonic() < end_sleep:
                 time.sleep(min(0.25, end_sleep - time.monotonic()))
+    except KeyboardInterrupt:
+        logger.info("Dihentikan oleh pengguna (Stop / Ctrl+C).")
     finally:
         publisher.close()
         logger.info("Program selesai.")
@@ -555,4 +618,6 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    status = main()
+    if status != 0:
+        sys.exit(status)
