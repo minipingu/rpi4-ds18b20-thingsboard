@@ -2,6 +2,27 @@
 
 Proyek Python siap pakai untuk membaca sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan jalur **1-Wire pada pin selain GPIO 4** (default proyek ini: **GPIO 17 / Pin Fisik 11**), kemudian mengirimkan data telemetri suhu secara real-time ke platform IoT **ThingsBoard** melalui protokol **MQTT** atau **HTTP REST API**.
 
+> [!IMPORTANT]
+> ### WAJIB SETUP 1-WIRE KHUSUS (SELAIN GPIO 4 DEFAULT)!
+> Sensor DS18B20 **100% WAJIB** menggunakan driver kernel **1-Wire (`w1-gpio` & `w1-therm`)**.
+> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` secara default mengunci 1-Wire ke **GPIO 4 (Pin Fisik 7)**.
+>
+> **Cara Cepat Mengaktifkan 1-Wire di Pin Selain GPIO 4 (Contoh Default Proyek: `GPIO 17` / Pin Fisik 11):**
+>
+> 1. **Hardware Wajib:** Pasang resistor pull-up **`4.7 kΩ`** di antara **`3.3V` (Pin Fisik 1)** dan **`GPIO 17` (Pin Fisik 11)**.
+> 2. **Setup Permanen (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)*, lalu pastikan baris `dtoverlay` ditulis dengan parameter **`gpiopin=`**:
+>    ```diff
+>    - dtoverlay=w1-gpio
+>    + dtoverlay=w1-gpio,gpiopin=17
+>    ```
+>    *(Simpan lalu jalankan `sudo reboot`. Ganti angka `17` dengan nomor **BCM GPIO** lain jika memakai pin selain GPIO 17).*
+> 3. **Atau Tes Langsung Tanpa Reboot:**
+>    ```bash
+>    sudo dtoverlay w1-gpio gpiopin=17 && sudo modprobe w1-therm
+>    ```
+>
+> Panduan detail langkah demi langkah tersedia di bagian **[WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default](#wajib-cara-setup-1-wire-selain-gpio-4-default)**.
+
 ---
 
 ## Daftar Isi
@@ -19,10 +40,12 @@ Proyek Python siap pakai untuk membaca sensor suhu digital **DS18B20** (serta ke
   - [Gambar Visual dan Diagram ASCII](#gambar-visual-dan-diagram-ascii)
   - [Tabel Pemetaan Pin RPi 4 dan Warna Kabel DS18B20](#tabel-pemetaan-pin-rpi-4-dan-warna-kabel-ds18b20)
   - [Peringatan Penting Tegangan 3.3V vs 5V](#peringatan-penting-tegangan-33v-vs-5v)
-- [Konfigurasi One-Wire pada Pin Selain GPIO 4](#konfigurasi-one-wire-pada-pin-selain-gpio-4)
-  - [Cara A Permanen Melalui config.txt](#cara-a-permanen-melalui-configtxt)
-  - [Cara B Langsung Aktif Tanpa Reboot](#cara-b-langsung-aktif-tanpa-reboot)
-  - [Verifikasi Sensor Terbaca di Linux](#verifikasi-sensor-terbaca-di-linux)
+- [WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default](#wajib-cara-setup-1-wire-selain-gpio-4-default)
+  - [Cara A: Setup Permanen Lewat config.txt (Direkomendasikan)](#cara-a-setup-permanen-lewat-configtxt-direkomendasikan)
+  - [Cara B: Setup Cepat Satu Baris Perintah (One-Liner)](#cara-b-setup-cepat-satu-baris-perintah-one-liner)
+  - [Cara C: Aktifkan Langsung Tanpa Reboot (Sementara)](#cara-c-aktifkan-langsung-tanpa-reboot-sementara)
+  - [Cara Mengganti ke Pin GPIO Lain (Misal GPIO 27 atau GPIO 22)](#cara-mengganti-ke-pin-gpio-lain-misal-gpio-27-atau-gpio-22)
+  - [Verifikasi Pin 1-Wire dan Sensor Terbaca di Linux](#verifikasi-pin-1-wire-dan-sensor-terbaca-di-linux)
 - [Panduan Lengkap Setup ThingsBoard](#panduan-lengkap-setup-thingsboard)
   - [1. Menyiapkan Server atau Akun ThingsBoard](#1-menyiapkan-server-atau-akun-thingsboard)
   - [2. Membuat Device Baru di ThingsBoard](#2-membuat-device-baru-di-thingsboard)
@@ -64,23 +87,27 @@ Sensor keluarga **DS18 (DS18B20 / DS18S20 / DS1822)** adalah sensor digital yang
 
 ### Mengapa Tidak Cukup Hanya Lewat raspi-config
 
-Jika Anda mengaktifkan 1-Wire melalui menu standar `sudo raspi-config` -> *Interface Options* -> *1-Wire* -> *Enable*, sistem hanya menambahkan baris berikut ke `config.txt`:
+> [!WARNING]
+> **JANGAN mengandalkan menu `sudo raspi-config` -> `Interface Options` -> `1-Wire`!**
+> Menu tersebut hanya menulis `dtoverlay=w1-gpio` tanpa argumen pin, sehingga jalur 1-Wire **terkunci ke GPIO 4 (Pin Fisik 7)** dan sensor di pin lain **tidak akan pernah terdeteksi**.
 
-```ini
-dtoverlay=w1-gpio
-```
+Perbandingan konfigurasi default vs konfigurasi selain GPIO 4:
 
-Baris standar tersebut **mengunci jalur 1-Wire secara eksklusif ke GPIO 4 (Pin Fisik 7)**. Jika kabel DATA sensor Anda dipasang ke pin lain (misalnya **GPIO 17 / Pin Fisik 11**), sensor **tidak akan terbaca sama sekali** sampai Anda menambahkan parameter eksplisit `gpiopin=17`:
+| Metode Konfigurasi | Baris di `config.txt` | Pin yang Diaktifkan Kernel | Status di Proyek Ini |
+| :--- | :--- | :--- | :--- |
+| Menu standar `sudo raspi-config` | `dtoverlay=w1-gpio` | **GPIO 4** (Pin Fisik 7) | **SALAH** (Masih memakai GPIO 4 default) |
+| **Custom Device Tree Overlay** | **`dtoverlay=w1-gpio,gpiopin=17`** | **GPIO 17** (Pin Fisik 11) | **BENAR & WAJIB** (Bebas dari GPIO 4) |
 
-```ini
-dtoverlay=w1-gpio,gpiopin=17
-```
-
-> **Catatan Penting:** Setelah kernel `w1-gpio` diarahkan ke `gpiopin=17`, Linux tetap memunculkan data sensor di lokasi standar `/sys/bus/w1/devices/28-xxxxxxxxxxxx/w1_slave`. Artinya, pembagian kerja terjadi secara rapi: **Device Tree Overlay** menangani pemilihan pin fisik selain GPIO 4, sedangkan **Python** membaca hasil konversi suhunya dan mengirimkannya ke ThingsBoard.
+> [!NOTE]
+> Setelah kernel `w1-gpio` diarahkan ke `gpiopin=17`, Linux tetap memunculkan data sensor di lokasi standar `/sys/bus/w1/devices/28-xxxxxxxxxxxx/w1_slave`. Artinya, **Device Tree Overlay** menangani pengalihan pin fisik selain GPIO 4 di level kernel, sedangkan **Python** membaca hasil konversi suhunya dan mengirimkannya ke ThingsBoard.
 
 ### Pilihan Pin GPIO Selain GPIO 4
 
 Proyek ini menggunakan **GPIO 17 (Pin Fisik 11)** sebagai standar, namun Anda bebas menggantinya ke pin GPIO digital bebas lainnya sesuai tabel berikut:
+
+> [!CAUTION]
+> Parameter `gpiopin=` **WAJIB diisi nomor GPIO BCM**, **BUKAN nomor urutan Pin Fisik di papan!**
+> Contoh: Untuk **Pin Fisik 11**, tulis **`gpiopin=17`** (karena Pin Fisik 11 adalah **BCM GPIO 17**). Jangan menulis `gpiopin=11` karena `11` adalah BCM GPIO 11 (jalur SPI SCLK di Pin Fisik 23).
 
 | Pin BCM (Gunakan di `gpiopin=`) | Pin Fisik Header RPi 4 | Status untuk 1-Wire DS18B20 |
 | :--- | :--- | :--- |
@@ -189,76 +216,137 @@ flowchart LR
 
 ---
 
-## Konfigurasi One-Wire pada Pin Selain GPIO 4
+## WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default
 
-Anda dapat memilih **Cara A (Permanen)** agar tetap aktif setiap kali Raspberry Pi 4 dinyalakan ulang, atau **Cara B (Tanpa Reboot)** jika ingin langsung mengetes saat ini juga.
+> [!IMPORTANT]
+> **TANPA LANGKAH INI, SENSOR DS18B20 TIDAK AKAN TERBACA SAMA SEKALI!**
+> Pilih **Cara A** atau **Cara B** untuk konfigurasi **permanen** (tetap aktif setelah Raspberry Pi 4 mati/nyala ulang), atau gunakan **Cara C** jika ingin mengetes langsung detik ini juga tanpa reboot.
 
-### Cara A Permanen Melalui config.txt
+### Cara A: Setup Permanen Lewat config.txt (Direkomendasikan)
 
-1. Cek lokasi file `config.txt` sesuai versi Raspberry Pi OS Anda:
-   - **Raspberry Pi OS Bookworm (Debian 12 / terbaru)**: `/boot/firmware/config.txt`
-   - **Raspberry Pi OS Bullseye / Buster (Debian 11 ke bawah)**: `/boot/config.txt`
+1. **Pastikan lokasi file `config.txt` sesuai versi Raspberry Pi OS Anda:**
+   - **Raspberry Pi OS Bookworm (Debian 12 / terbaru)**: **`/boot/firmware/config.txt`**
+     *(Di OS Bookworm, jangan mengedit `/boot/config.txt` karena file lama tersebut sudah dipindahkan ke `/boot/firmware/config.txt`)*.
+   - **Raspberry Pi OS Bullseye / Buster (Debian 11 ke bawah)**: **`/boot/config.txt`**
 
-2. Buka file konfigurasi dengan editor `nano`:
+2. **Buka file konfigurasi menggunakan editor `nano`:**
 
    ```bash
-   # Untuk Raspberry Pi OS Bookworm (terbaru):
+   # Untuk Raspberry Pi OS Bookworm (Debian 12+ / terbaru):
    sudo nano /boot/firmware/config.txt
 
-   # Atau jika file di atas kosong / OS Bullseye lama:
+   # ATAU khusus jika Anda masih memakai Raspberry Pi OS Bullseye lama:
    # sudo nano /boot/config.txt
    ```
 
-3. Gulir ke baris paling bawah (di bawah bagian `[all]` bila ada), lalu pastikan baris `dtoverlay=w1-gpio` diatur ke **`gpiopin=17`**:
+3. **Cek apakah pernah mengaktifkan 1-Wire lewat `raspi-config`, lalu atur `gpiopin=17`:**
+   - Jika di dalam file **sudah ada** baris `dtoverlay=w1-gpio` (bekas `raspi-config`), **UBAH** baris tersebut (atau beri tanda komentar `#`) agar **GPIO 4 benar-benar dilepas** dan tidak bentrok:
 
-   ```ini
-   # Aktifkan 1-Wire pada GPIO 17 (Pin Fisik 11) - SELAIN GPIO 4
-   dtoverlay=w1-gpio,gpiopin=17
-   ```
+     ```diff
+     - dtoverlay=w1-gpio
+     + dtoverlay=w1-gpio,gpiopin=17
+     ```
 
-   > **Tips:** Jika sebelumnya terdapat baris `dtoverlay=w1-gpio` (tanpa `gpiopin`), ubah atau beri tanda pagar `#dtoverlay=w1-gpio` agar **GPIO 4 benar-benar bebas** dan tidak diklaim oleh driver 1-Wire.
+   - Jika **belum ada** sama sekali, gulir ke baris paling bawah (di bawah blok `[all]`) lalu tambahkan:
 
-4. Simpan file (`Ctrl + O`, tekan `Enter`, lalu keluar dengan `Ctrl + X`) dan reboot Raspberry Pi 4:
+     ```ini
+     # WAJIB: Aktifkan 1-Wire pada GPIO 17 (Pin Fisik 11) - SELAIN GPIO 4 DEFAULT
+     dtoverlay=w1-gpio,gpiopin=17
+     ```
+
+4. **Simpan perubahan dan Reboot Raspberry Pi 4:**
+   Tekan `Ctrl + O` -> `Enter` untuk menyimpan, tekan `Ctrl + X` untuk keluar dari `nano`, lalu jalankan:
 
    ```bash
    sudo reboot
    ```
 
-### Cara B Langsung Aktif Tanpa Reboot
+### Cara B: Setup Cepat Satu Baris Perintah (One-Liner)
 
-Jika Anda tidak ingin me-reboot Raspberry Pi 4 sekarang, aktifkan overlay secara dinamis di *runtime*:
+Jika ingin mengonfigurasi `config.txt` secara otomatis lewat terminal SSH tanpa mengedit manual (otomatis mendeteksi Bookworm `/boot/firmware/config.txt` maupun Bullseye `/boot/config.txt`, serta mengganti `dtoverlay=w1-gpio` default menjadi `gpiopin=17`):
+
+```bash
+CFG="/boot/firmware/config.txt"; [ ! -f "$CFG" ] && CFG="/boot/config.txt"
+sudo sed -i 's/^dtoverlay=w1-gpio$/#dtoverlay=w1-gpio (dinonaktifkan agar bebas dari GPIO 4)/' "$CFG"
+grep -q '^dtoverlay=w1-gpio,gpiopin=17' "$CFG" || echo 'dtoverlay=w1-gpio,gpiopin=17' | sudo tee -a "$CFG"
+tail -n 5 "$CFG"
+```
+
+Setelah memastikan baris `dtoverlay=w1-gpio,gpiopin=17` tampil di output terakhir, jalankan:
+
+```bash
+sudo reboot
+```
+
+### Cara C: Aktifkan Langsung Tanpa Reboot (Sementara)
+
+Jika Anda tidak ingin me-reboot Raspberry Pi 4 sekarang, muat overlay `w1-gpio` pada **GPIO 17** secara dinamis di *runtime*:
 
 ```bash
 sudo dtoverlay w1-gpio gpiopin=17
 sudo modprobe w1-therm
 ```
 
-*(Catatan: Cara B akan hilang saat Raspberry Pi reboot, sehingga tetap disarankan menerapkan Cara A untuk penggunaan permanen).*
+> [!TIP]
+> Perhatikan perbedaan penulisan pemisah parameter:
+> - Di dalam file **`config.txt`** -> gunakan **koma (`,`)**: `dtoverlay=w1-gpio,gpiopin=17`
+> - Di perintah terminal **`sudo dtoverlay`** -> gunakan **spasi (` `)**: `sudo dtoverlay w1-gpio gpiopin=17`
+>
+> *(Konfigurasi Cara C bersifat sementara dan akan hilang saat reboot. Tetap terapkan **Cara A** atau **Cara B** untuk penggunaan permanen).*
 
-### Verifikasi Sensor Terbaca di Linux
+### Cara Mengganti ke Pin GPIO Lain (Misal GPIO 27 atau GPIO 22)
 
-Setelah mengaktifkan Cara A atau Cara B, jalankan perintah berikut di terminal Raspberry Pi 4:
+Apabila **GPIO 17** juga sedang terpakai di Raspberry Pi 4 Anda dan Anda ingin memakai pin selain GPIO 4 lainnya (misalnya **GPIO 27 / Pin Fisik 13** atau **GPIO 22 / Pin Fisik 15**), cukup sesuaikan **3 titik** berikut agar sinkron:
 
-```bash
-ls -l /sys/bus/w1/devices/
-```
+1. **Kabel Fisik & Resistor Pull-Up `4.7 kΩ`**: Pindahkan kabel `DATA` sensor DS18B20 beserta kaki resistor pull-up `4.7 kΩ` (dari `3.3V`) ke pin fisik yang baru (misal Pin Fisik 13 untuk `GPIO 27`).
+2. **Parameter `gpiopin=` di `config.txt`** (atau perintah `sudo dtoverlay`):
+   ```ini
+   dtoverlay=w1-gpio,gpiopin=27
+   ```
+3. **Variabel `W1_GPIO_PIN` pada file `.env` proyek Python**:
+   ```ini
+   W1_GPIO_PIN=27
+   ```
 
-- **Jika berhasil**, akan muncul folder berawalan **`28-`** diikuti 12 karakter heksadesimal unik (contoh: `28-01204f8a9b1c`), bersama `w1_bus_master1`.
-- Uji baca isi mentahnya secara manual:
+### Verifikasi Pin 1-Wire dan Sensor Terbaca di Linux
 
-  ```bash
-  cat /sys/bus/w1/devices/28-*/w1_slave
-  ```
+Setelah mengaktifkan **Cara A / B** (dan reboot) atau **Cara C**, lakukan 3 langkah verifikasi berikut di terminal Raspberry Pi 4:
 
-  Contoh output normal:
+1. **Pastikan kernel mengaktifkan 1-Wire di `GPIO 17` (BUKAN di `GPIO 4`):**
 
-  ```text
-  73 01 4b 46 7f ff 0d 10 41 : crc=41 YES
-  73 01 4b 46 7f ff 0d 10 41 t=28375
-  ```
+   ```bash
+   sudo cat /sys/kernel/debug/gpio | grep -iE "w1|onewire"
+   ```
 
-  - `crc=41 YES` menandakan komunikasi data di GPIO 17 valid bebas gangguan sinyal.
-  - `t=28375` berarti suhu terukur adalah `28375 / 1000` = **`28.375 °C`**.
+   Output yang benar akan menunjukkan `gpio-17` (bukan `gpio-4`):
+
+   ```text
+    gpio-17 (GPIO17              |onewire@11          ) out lo
+   ```
+
+2. **Pastikan ID unik sensor DS18B20 terdeteksi di bus 1-Wire:**
+
+   ```bash
+   ls -l /sys/bus/w1/devices/
+   ```
+
+   - **Jika berhasil**, akan muncul folder berawalan **`28-`** diikuti 12 karakter heksadesimal unik (contoh: `28-01204f8a9b1c`), bersama `w1_bus_master1`.
+
+3. **Uji baca nilai suhu mentah dari kernel:**
+
+   ```bash
+   cat /sys/bus/w1/devices/28-*/w1_slave
+   ```
+
+   Contoh output normal:
+
+   ```text
+   73 01 4b 46 7f ff 0d 10 41 : crc=41 YES
+   73 01 4b 46 7f ff 0d 10 41 t=28375
+   ```
+
+   - `crc=41 YES` menandakan komunikasi data 1-Wire di GPIO 17 valid dan bebas gangguan sinyal.
+   - `t=28375` berarti suhu terukur adalah `28375 / 1000` = **`28.375 °C`**.
 
 ---
 
@@ -506,7 +594,8 @@ Agar script berjalan otomatis di latar belakang setiap kali Raspberry Pi 4 menya
 
 | Gejala / Pesan Error | Penyebab Umum | Solusi Perbaikan |
 | :--- | :--- | :--- |
-| Folder `/sys/bus/w1/devices/` tidak ada | Overlay `w1-gpio` belum dimuat kernel | Tambahkan `dtoverlay=w1-gpio,gpiopin=17` di `/boot/firmware/config.txt` lalu reboot, atau jalankan `sudo dtoverlay w1-gpio gpiopin=17` |
+| Sudah aktifkan 1-Wire di `raspi-config`, tapi sensor di GPIO 17 tetap tidak terbaca | `raspi-config` hanya menulis `dtoverlay=w1-gpio` (terkunci ke **GPIO 4 default**) | Ubah baris tersebut menjadi **`dtoverlay=w1-gpio,gpiopin=17`** di `/boot/firmware/config.txt` lalu `sudo reboot` |
+| Folder `/sys/bus/w1/devices/` tidak ada | Overlay `w1-gpio` belum dimuat kernel atau salah mengedit `/boot/config.txt` di OS Bookworm | Edit **`/boot/firmware/config.txt`**, tambahkan `dtoverlay=w1-gpio,gpiopin=17` lalu reboot, atau jalankan `sudo dtoverlay w1-gpio gpiopin=17` |
 | Tidak ada folder `28-xxxx`, malah muncul `00-800000000000` yang berubah-ubah | Resistor pull-up `4.7 kΩ` belum terpasang atau longgar, atau salah colok pin GPIO | Pastikan resistor `4.7 kΩ` terhubung kuat antara `3.3V` (Pin 1) dan `GPIO 17` (Pin 11), serta kabel DATA benar di **Pin Fisik 11** |
 | Sensor terasa sangat panas saat disentuh | Kaki `VDD` dan `GND` terbalik pada kemasan TO-92 | **Segera cabut daya!** Cek kembali orientasi sisi datar sensor DS18B20: Kiri = `GND`, Tengah = `DQ`, Kanan = `VDD (3.3V)` |
 | Nilai suhu terbaca `85.0 °C` terus-menerus | Tegangan `VDD` sensor drop / kabel VCC putus sehingga masuk *parasitic power* tidak stabil | Cek sambungan kabel Merah dari `Pin 1 (3.3V)` ke kaki `VDD` sensor |
