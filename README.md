@@ -1,0 +1,528 @@
+# Raspberry Pi 4 + Sensor Suhu DS18B20 (Selain GPIO 4) + ThingsBoard IoT
+
+Proyek Python siap pakai untuk membaca sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan jalur **1-Wire pada pin selain GPIO 4** (default proyek ini: **GPIO 17 / Pin Fisik 11**), kemudian mengirimkan data telemetri suhu secara real-time ke platform IoT **ThingsBoard** melalui protokol **MQTT** atau **HTTP REST API**.
+
+---
+
+## Daftar Isi
+
+- [Gambaran Umum Proyek](#gambaran-umum-proyek)
+- [Apakah Perlu Setup One-Wire di Raspberry Pi 4](#apakah-perlu-setup-one-wire-di-raspberry-pi-4)
+  - [Mengapa Wajib Setup One-Wire](#mengapa-wajib-setup-one-wire)
+  - [Mengapa Tidak Cukup Hanya Lewat raspi-config](#mengapa-tidak-cukup-hanya-lewat-raspi-config)
+  - [Pilihan Pin GPIO Selain GPIO 4](#pilihan-pin-gpio-selain-gpio-4)
+- [Prasyarat dan Persiapan Awal Sebelum Setup](#prasyarat-dan-persiapan-awal-sebelum-setup)
+  - [1. Kebutuhan Hardware](#1-kebutuhan-hardware)
+  - [2. Persiapan Sistem Operasi dan Paket Raspberry Pi 4](#2-persiapan-sistem-operasi-dan-paket-raspberry-pi-4)
+  - [3. Persiapan Jaringan dan Akses Server ThingsBoard](#3-persiapan-jaringan-dan-akses-server-thingsboard)
+- [Skema Wiring Rangkaian DS18B20 ke Raspberry Pi 4](#skema-wiring-rangkaian-ds18b20-ke-raspberry-pi-4)
+  - [Gambar Visual dan Diagram ASCII](#gambar-visual-dan-diagram-ascii)
+  - [Tabel Pemetaan Pin RPi 4 dan Warna Kabel DS18B20](#tabel-pemetaan-pin-rpi-4-dan-warna-kabel-ds18b20)
+  - [Peringatan Penting Tegangan 3.3V vs 5V](#peringatan-penting-tegangan-33v-vs-5v)
+- [Konfigurasi One-Wire pada Pin Selain GPIO 4](#konfigurasi-one-wire-pada-pin-selain-gpio-4)
+  - [Cara A Permanen Melalui config.txt](#cara-a-permanen-melalui-configtxt)
+  - [Cara B Langsung Aktif Tanpa Reboot](#cara-b-langsung-aktif-tanpa-reboot)
+  - [Verifikasi Sensor Terbaca di Linux](#verifikasi-sensor-terbaca-di-linux)
+- [Panduan Lengkap Setup ThingsBoard](#panduan-lengkap-setup-thingsboard)
+  - [1. Menyiapkan Server atau Akun ThingsBoard](#1-menyiapkan-server-atau-akun-thingsboard)
+  - [2. Membuat Device Baru di ThingsBoard](#2-membuat-device-baru-di-thingsboard)
+  - [3. Menyalin Access Token Device](#3-menyalin-access-token-device)
+  - [4. Verifikasi Data Masuk di Latest Telemetry](#4-verifikasi-data-masuk-di-latest-telemetry)
+  - [5. Membuat Dashboard Grafik dan Gauge Real-Time](#5-membuat-dashboard-grafik-dan-gauge-real-time)
+  - [6. Opsional Membuat Alarm Suhu Tinggi](#6-opsional-membuat-alarm-suhu-tinggi)
+- [Instalasi dan Menjalankan Kode Python](#instalasi-dan-menjalankan-kode-python)
+  - [Setup Virtual Environment dan Dependensi](#setup-virtual-environment-dan-dependensi)
+  - [Konfigurasi File .env](#konfigurasi-file-env)
+  - [Perintah Menjalankan Script dan Opsi CLI](#perintah-menjalankan-script-dan-opsi-cli)
+  - [Menjalankan Otomatis Saat Boot dengan systemd](#menjalankan-otomatis-saat-boot-dengan-systemd)
+- [Troubleshooting Masalah Umum](#troubleshooting-masalah-umum)
+- [Struktur Direktori Proyek](#struktur-direktori-proyek)
+
+---
+
+## Gambaran Umum Proyek
+
+Fitur utama script [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py):
+
+1. **Bebas dari GPIO 4**: Dirancang untuk bekerja dengan bus **1-Wire pada GPIO kustom** seperti **GPIO 17 (Pin Fisik 11)** sehingga GPIO 4 tetap kosong untuk kebutuhan HAT/perangkat lain.
+2. **Pembacaan Kernel `sysfs` Murni & Validasi CRC**: Membaca langsung dari `/sys/bus/w1/devices/28-*/w1_slave`, memvalidasi checksum CRC (`YES`), serta menyaring nilai anomali reset sensor (`85.0°C` dan `-127.0°C`) dengan mekanisme *auto-retry*.
+3. **Dual-Protocol ThingsBoard**: Mendukung pengiriman telemetri melalui **MQTT** (`paho-mqtt` v1 & v2, *auto-reconnect*) maupun **HTTP REST API** (menggunakan *standard library* Python tanpa paket tambahan).
+4. **Mode Uji Lengkap**: Mendukung `--dry-run` (tes baca sensor lokal tanpa ThingsBoard) dan `--simulate` (tes kirim data ke ThingsBoard sebelum sensor fisik terpasang).
+
+---
+
+## Apakah Perlu Setup One-Wire di Raspberry Pi 4
+
+**Jawabannya: YA, WAJIB melakukan setup One-Wire (`1-Wire`), DAN setup-nya memerlukan parameter khusus karena Anda menggunakan pin selain GPIO 4.**
+
+### Mengapa Wajib Setup One-Wire
+
+Sensor keluarga **DS18 (DS18B20 / DS18S20 / DS1822)** adalah sensor digital yang berkomunikasi menggunakan protokol **Dallas/Maxim 1-Wire** — bukan sensor analog, bukan I2C, dan bukan SPI.
+
+- Tanpa mengaktifkan driver kernel Linux **`w1-gpio`** (pengendali jalur data 1-Wire) dan **`w1-therm`** (driver pembacaan suhu keluarga DS18), Raspberry Pi 4 **tidak akan memindai alamat ROM 64-bit sensor** dan folder `/sys/bus/w1/devices/` tidak akan muncul.
+- Melakukan *bit-banging* 1-Wire murni dari ruang pengguna (*user-space* Python) di Linux tidak disarankan karena protokol 1-Wire membutuhkan presisi *timing* mikrodetik (`1 µs – 70 µs`) yang sering terganggu oleh penjadwalan proses Linux, sehingga sering gagal CRC. Menggunakan kernel overlay `w1-gpio` jauh lebih stabil.
+
+### Mengapa Tidak Cukup Hanya Lewat raspi-config
+
+Jika Anda mengaktifkan 1-Wire melalui menu standar `sudo raspi-config` -> *Interface Options* -> *1-Wire* -> *Enable*, sistem hanya menambahkan baris berikut ke `config.txt`:
+
+```ini
+dtoverlay=w1-gpio
+```
+
+Baris standar tersebut **mengunci jalur 1-Wire secara eksklusif ke GPIO 4 (Pin Fisik 7)**. Jika kabel DATA sensor Anda dipasang ke pin lain (misalnya **GPIO 17 / Pin Fisik 11**), sensor **tidak akan terbaca sama sekali** sampai Anda menambahkan parameter eksplisit `gpiopin=17`:
+
+```ini
+dtoverlay=w1-gpio,gpiopin=17
+```
+
+> **Catatan Penting:** Setelah kernel `w1-gpio` diarahkan ke `gpiopin=17`, Linux tetap memunculkan data sensor di lokasi standar `/sys/bus/w1/devices/28-xxxxxxxxxxxx/w1_slave`. Artinya, pembagian kerja terjadi secara rapi: **Device Tree Overlay** menangani pemilihan pin fisik selain GPIO 4, sedangkan **Python** membaca hasil konversi suhunya dan mengirimkannya ke ThingsBoard.
+
+### Pilihan Pin GPIO Selain GPIO 4
+
+Proyek ini menggunakan **GPIO 17 (Pin Fisik 11)** sebagai standar, namun Anda bebas menggantinya ke pin GPIO digital bebas lainnya sesuai tabel berikut:
+
+| Pin BCM (Gunakan di `gpiopin=`) | Pin Fisik Header RPi 4 | Status untuk 1-Wire DS18B20 |
+| :--- | :--- | :--- |
+| **GPIO 17** *(Default Proyek)* | **Pin 11** | **Direkomendasikan** — bebas fungsi khusus default |
+| **GPIO 27** | **Pin 13** | **Direkomendasikan** — bebas fungsi khusus default |
+| **GPIO 22** | **Pin 15** | **Direkomendasikan** — bebas fungsi khusus default |
+| **GPIO 5 / 6 / 13 / 19 / 26** | Pin 29 / 31 / 33 / 35 / 37 | Aman digunakan jika tidak dipakai proyek lain |
+| GPIO 4 | Pin 7 | Sengaja **dihindari** sesuai kebutuhan proyek ini |
+| GPIO 2 & GPIO 3 (SDA/SCL) | Pin 3 & Pin 5 | **Hindari** — memiliki resistor pull-up permanen `1.8 kΩ` di PCB RPi 4 untuk I2C |
+| GPIO 14 & GPIO 15 (TX/RX) | Pin 8 & Pin 10 | **Hindari** — bentrok dengan komunikasi Serial/UART console |
+
+---
+
+## Prasyarat dan Persiapan Awal Sebelum Setup
+
+Sebelum menyambungkan sensor dan menjalankan kode, pastikan seluruh prasyarat perangkat keras, sistem operasi, dan jaringan berikut telah siap.
+
+### 1. Kebutuhan Hardware
+
+1. **Raspberry Pi 4 Model B** (RAM 1GB / 2GB / 4GB / 8GB) beserta adaptor daya resmi **USB-C 5V 3A** dan MicroSD minimal 16GB.
+2. **Sensor Suhu DS18B20** (pilih salah satu bentuk kemasan):
+   - **Tipe Komponen TO-92** (bentuk seperti transistor hitam 3 kaki), **ATAU**
+   - **Tipe Waterproof Probe** (ujung stainless steel tahan air dengan kabel 3 warna: Merah, Kuning/Putih, Hitam), **ATAU**
+   - **Modul Breakout DS18B20 (KY-001 / sejenis)** yang sudah memiliki resistor *pull-up* bawaan di papan PCB kecilnya.
+3. **Resistor Pull-Up `4.7 kΩ` (1/4 Watt)** — **WAJIB** dipasang antara jalur `3.3V` dan `DATA` (kecuali Anda memakai modul breakout PCB yang sudah tertera memiliki resistor `4.7 kΩ` (`472`) bawaan).
+   - *Alternatif darurat:* Jika tidak ada `4.7 kΩ`, nilai antara `3.3 kΩ` hingga `10 kΩ` masih dapat bekerja untuk kabel pendek (`< 2 meter`).
+4. **Breadboard & Kabel Jumper** (*Female-to-Male* / *Female-to-Female*).
+
+### 2. Persiapan Sistem Operasi dan Paket Raspberry Pi 4
+
+1. Pastikan Raspberry Pi 4 menjalankan **Raspberry Pi OS** (*Bookworm* Debian 12 atau *Bullseye* Debian 11) dan sudah terhubung ke internet (Wi-Fi atau Ethernet).
+2. Buka terminal Raspberry Pi 4 (langsung atau via SSH) lalu perbarui paket dasar serta instal Python 3 + `venv` + `git`:
+
+   ```bash
+   sudo apt update
+   sudo apt install -y python3 python3-pip python3-venv git
+   ```
+
+3. Pastikan waktu sistem Raspberry Pi 4 tersinkronisasi NTP (penting agar *timestamp* data di ThingsBoard akurat dan sertifikat TLS tidak ditolak):
+
+   ```bash
+   timedatectl status
+   ```
+
+### 3. Persiapan Jaringan dan Akses Server ThingsBoard
+
+Pastikan jaringan Wi-Fi/LAN Raspberry Pi 4 mengizinkan koneksi keluar (*outbound*) ke salah satu port berikut tergantung protokol yang Anda pilih:
+
+- **MQTT Standar (Default)**: Port TCP **`1883`** (atau **`8883`** jika menggunakan MQTT over TLS).
+- **HTTP / HTTPS Alternatif**: Port TCP **`8080`** (server lokal), **`80`** (HTTP), atau **`443`** (HTTPS Cloud). *(Gunakan protokol HTTP jika jaringan kampus/kantor memblokir port MQTT 1883).*
+
+---
+
+## Skema Wiring Rangkaian DS18B20 ke Raspberry Pi 4
+
+> **PENTING:** Matikan Raspberry Pi 4 (`sudo shutdown -h now` dan cabut kabel power USB-C) sebelum merangkai kabel ke pin GPIO untuk mencegah korsleting tak sengaja antar pin `5V` dan `3.3V`.
+
+### Gambar Visual dan Diagram ASCII
+
+![Skema Wiring Raspberry Pi 4 dan DS18B20 di GPIO 17](./wiring_diagram.svg)
+
+**Skema Rangkaian ASCII (Tampilan Sisi Datar TO-92 Menghadap Anda):**
+
+```text
+   RASPBERRY PI 4 (40-Pin Header)                        SENSOR DS18B20 (TO-92)
+  +-------------------------------+                     (Sisi datar menghadap Anda)
+  |  [Pin 1]  3.3V Power  o-------+---------------+          +-----------+
+  |  [Pin 2]  5V (JANGAN) o       |               |          |  DS18B20  |
+  |  [Pin 3]  GPIO 2      o       |               |          | (Flat)    |
+  |  [Pin 4]  5V          o       |               |          +-----+-----+
+  |  [Pin 5]  GPIO 3      o      +-+              |            |   |   |
+  |  [Pin 6]  GND         o      | | Resistor     |            1   2   3
+  |  [Pin 7]  GPIO 4(SKIP)o      | | 4.7 kOhm     |           GND  DQ VDD
+  |  [Pin 8]  GPIO 14     o      +-+ (Pull-Up)    |            |   |   |
+  |  [Pin 9]  GND         o---+   |               |            |   |   |
+  |  [Pin 10] GPIO 15     o   |   |               +------------+---+---+ (Ke Kaki 3 / VDD - Merah)
+  |  [Pin 11] GPIO 17     o---|---|----------------------------+---+     (Ke Kaki 2 / DQ  - Kuning)
+  |  [Pin 12] GPIO 18     o   |                                |
+  +---------------------------+--------------------------------+         (Ke Kaki 1 / GND - Hitam)
+```
+
+**Diagram Alur Koneksi:**
+
+```mermaid
+flowchart LR
+    RPI_3V3["RPi 4 Pin 1 (3.3V)"] ---|"Kabel Merah"| VDD["DS18B20 Pin 3 (VDD)"]
+    RPI_GPIO17["RPi 4 Pin 11 (GPIO 17)"] ---|"Kabel Kuning / Putih"| DQ["DS18B20 Pin 2 (DQ / DATA)"]
+    RPI_GND["RPi 4 Pin 9 atau Pin 6 (GND)"] ---|"Kabel Hitam"| GND["DS18B20 Pin 1 (GND)"]
+    RPI_3V3 ---|"Resistor Pull-Up 4.7 kOhm"| RPI_GPIO17
+```
+
+### Tabel Pemetaan Pin RPi 4 dan Warna Kabel DS18B20
+
+| Pin Fisik RPi 4 | Nama Pin / BCM RPi 4 | Kaki DS18B20 (TO-92) | Warna Kabel DS18B20 Waterproof | Keterangan Rangkaian |
+| :---: | :--- | :---: | :--- | :--- |
+| **Pin 1** | **3.3V DC Power** | **Kaki 3 (VDD)** | **Merah** *(Red)* | Catu daya positif sensor (`3.3V`) |
+| **Pin 11** | **GPIO 17** *(Selain GPIO 4)* | **Kaki 2 (DQ / DATA)** | **Kuning** *(kadang Putih/Hijau)* | Jalur komunikasi data **1-Wire** |
+| **Pin 9** *(atau Pin 6)* | **GND (Ground)** | **Kaki 1 (GND)** | **Hitam** *(kadang Biru)* | Ground referensi bersama |
+| **Pin 1 <-> Pin 11** | **3.3V <-> GPIO 17** | **VDD <-> DQ** | **Merah <-> Kuning** | **Pasang Resistor Pull-Up `4.7 kΩ`** |
+
+### Peringatan Penting Tegangan 3.3V vs 5V
+
+- **JANGAN menghubungkan VCC sensor ke Pin 2 / Pin 4 (`5V`)** jika resistor *pull-up* terhubung ke VCC tersebut!
+- Seluruh pin GPIO Raspberry Pi 4 bekerja pada level logika **`3.3V`** dan **TIDAK toleran terhadap tegangan `5V`**. Jika resistor *pull-up* menarik jalur DATA (GPIO 17) ke `5V`, chip SoC Broadcom BCM2711 pada Raspberry Pi 4 dapat rusak permanen.
+- DS18B20 bekerja sangat optimal pada rentang tegangan **`3.0V – 5.5V`**, sehingga catu daya **`3.3V` (Pin 1)** sudah 100% sesuai spesifikasi datasheet resmi Dallas/Maxim.
+
+---
+
+## Konfigurasi One-Wire pada Pin Selain GPIO 4
+
+Anda dapat memilih **Cara A (Permanen)** agar tetap aktif setiap kali Raspberry Pi 4 dinyalakan ulang, atau **Cara B (Tanpa Reboot)** jika ingin langsung mengetes saat ini juga.
+
+### Cara A Permanen Melalui config.txt
+
+1. Cek lokasi file `config.txt` sesuai versi Raspberry Pi OS Anda:
+   - **Raspberry Pi OS Bookworm (Debian 12 / terbaru)**: `/boot/firmware/config.txt`
+   - **Raspberry Pi OS Bullseye / Buster (Debian 11 ke bawah)**: `/boot/config.txt`
+
+2. Buka file konfigurasi dengan editor `nano`:
+
+   ```bash
+   # Untuk Raspberry Pi OS Bookworm (terbaru):
+   sudo nano /boot/firmware/config.txt
+
+   # Atau jika file di atas kosong / OS Bullseye lama:
+   # sudo nano /boot/config.txt
+   ```
+
+3. Gulir ke baris paling bawah (di bawah bagian `[all]` bila ada), lalu pastikan baris `dtoverlay=w1-gpio` diatur ke **`gpiopin=17`**:
+
+   ```ini
+   # Aktifkan 1-Wire pada GPIO 17 (Pin Fisik 11) - SELAIN GPIO 4
+   dtoverlay=w1-gpio,gpiopin=17
+   ```
+
+   > **Tips:** Jika sebelumnya terdapat baris `dtoverlay=w1-gpio` (tanpa `gpiopin`), ubah atau beri tanda pagar `#dtoverlay=w1-gpio` agar **GPIO 4 benar-benar bebas** dan tidak diklaim oleh driver 1-Wire.
+
+4. Simpan file (`Ctrl + O`, tekan `Enter`, lalu keluar dengan `Ctrl + X`) dan reboot Raspberry Pi 4:
+
+   ```bash
+   sudo reboot
+   ```
+
+### Cara B Langsung Aktif Tanpa Reboot
+
+Jika Anda tidak ingin me-reboot Raspberry Pi 4 sekarang, aktifkan overlay secara dinamis di *runtime*:
+
+```bash
+sudo dtoverlay w1-gpio gpiopin=17
+sudo modprobe w1-therm
+```
+
+*(Catatan: Cara B akan hilang saat Raspberry Pi reboot, sehingga tetap disarankan menerapkan Cara A untuk penggunaan permanen).*
+
+### Verifikasi Sensor Terbaca di Linux
+
+Setelah mengaktifkan Cara A atau Cara B, jalankan perintah berikut di terminal Raspberry Pi 4:
+
+```bash
+ls -l /sys/bus/w1/devices/
+```
+
+- **Jika berhasil**, akan muncul folder berawalan **`28-`** diikuti 12 karakter heksadesimal unik (contoh: `28-01204f8a9b1c`), bersama `w1_bus_master1`.
+- Uji baca isi mentahnya secara manual:
+
+  ```bash
+  cat /sys/bus/w1/devices/28-*/w1_slave
+  ```
+
+  Contoh output normal:
+
+  ```text
+  73 01 4b 46 7f ff 0d 10 41 : crc=41 YES
+  73 01 4b 46 7f ff 0d 10 41 t=28375
+  ```
+
+  - `crc=41 YES` menandakan komunikasi data di GPIO 17 valid bebas gangguan sinyal.
+  - `t=28375` berarti suhu terukur adalah `28375 / 1000` = **`28.375 °C`**.
+
+---
+
+## Panduan Lengkap Setup ThingsBoard
+
+Bagian ini menjabarkan langkah demi langkah menyiapkan ThingsBoard dari nol hingga dashboard pemantauan suhu real-time tampil di layar.
+
+### 1. Menyiapkan Server atau Akun ThingsBoard
+
+Pilih salah satu opsi server ThingsBoard berikut:
+
+- **Opsi 1 — ThingsBoard Demo / Cloud (Paling Cepat, Tanpa Instal Server)**:
+  - Buat akun gratis di **https://demo.thingsboard.io/signup** atau *free trial* di **https://thingsboard.cloud/signup**, lalu login.
+  - Host yang digunakan nanti di `.env`: `demo.thingsboard.io` atau `thingsboard.cloud`.
+- **Opsi 2 — Self-Hosted ThingsBoard CE via Docker (Di PC/VPS/Server Lokal)**:
+  Jika Anda ingin menjalankan server ThingsBoard sendiri dengan Docker:
+
+  ```bash
+  docker run -d \
+    --name thingsboard-ce \
+    --restart always \
+    -p 8080:9090 \
+    -p 1883:1883 \
+    -v ~/.mytb-data:/data \
+    -v ~/.mytb-logs:/var/log/thingsboard \
+    thingsboard/tb-postgres
+  ```
+
+  - Buka browser ke `http://<IP_SERVER_ANDA>:8080`.
+  - Login akun Tenant Admin default:
+    - **Username**: `tenant@thingsboard.org`
+    - **Password**: `tenant`
+  - Host yang digunakan nanti di `.env`: `<IP_SERVER_ANDA>` (port MQTT `1883`, atau port HTTP `8080`).
+
+### 2. Membuat Device Baru di ThingsBoard
+
+1. Masuk ke panel kiri ThingsBoard, klik **Entities** -> **Devices**.
+2. Klik tombol **`+` (Add Device)** di pojok kanan atas -> pilih **Add new device**.
+3. Isi formulir pembuatan perangkat:
+   - **Name**: `RPi4-DS18B20-GPIO17`
+   - **Device profile**: biarkan `default`
+   - **Label** *(opsional)*: `Sensor Suhu Ruang Server`
+4. Klik **Add** (atau **Next: Credentials** bila ingin membuat token kustom, atau klik **Add** agar ThingsBoard membuatkan token acak secara otomatis).
+
+### 3. Menyalin Access Token Device
+
+1. Pada daftar **Devices**, klik baris **`RPi4-DS18B20-GPIO17`** yang baru saja dibuat untuk membuka panel detail di sisi kanan.
+2. Klik tombol **Copy access token** (atau klik **Manage credentials**, pastikan *Credentials type* adalah **Access token**, lalu salin nilai tokennya).
+3. Simpan token tersebut — token ini akan dimasukkan ke variabel `THINGSBOARD_TOKEN` pada file `.env` di Raspberry Pi 4.
+
+### 4. Verifikasi Data Masuk di Latest Telemetry
+
+Setelah script Python dijalankan (lihat bagian [Instalasi dan Menjalankan Kode Python](#instalasi-dan-menjalankan-kode-python) di bawah), script akan mengirimkan payload JSON berikut ke ThingsBoard:
+
+```json
+{
+  "temperature_c": 28.38,
+  "temperature_f": 83.08,
+  "sensor_id": "28-01204f8a9b1c",
+  "gpio_pin": 17
+}
+```
+
+Untuk memastikan data sudah masuk ke ThingsBoard:
+
+1. Buka kembali **Entities** -> **Devices** -> klik **`RPi4-DS18B20-GPIO17`**.
+2. Buka tab **Latest telemetry**.
+3. Anda akan melihat 4 *key* muncul dan diperbarui setiap beberapa detik:
+   - `temperature_c` (Suhu dalam Celcius)
+   - `temperature_f` (Suhu dalam Fahrenheit)
+   - `sensor_id` (ID ROM 1-Wire unik sensor DS18B20)
+   - `gpio_pin` (`17`)
+
+### 5. Membuat Dashboard Grafik dan Gauge Real-Time
+
+Cara cepat membuat Dashboard langsung dari tab **Latest telemetry**:
+
+1. Di dalam tab **Latest telemetry** pada device `RPi4-DS18B20-GPIO17`:
+   - Centang kotak di sebelah kiri key **`temperature_c`**.
+   - Klik tombol **Show on widget** yang muncul di bagian atas tabel.
+2. **Menambahkan Widget Gauge (Indikator Jarum / Angka Suhu)**:
+   - Pada *Current bundle*, pilih ** Analogue gauges** atau **Radial gauge** (atau **Cards** -> **Value card**).
+   - Klik **Add to dashboard**.
+   - Pilih **Create new dashboard**, ketik judul **`Monitoring Suhu RPi4 DS18B20`**, centang **Open dashboard**, lalu klik **Add**.
+3. **Menambahkan Widget Grafik Riwayat Suhu (Time-Series Chart)**:
+   - Di dalam dashboard yang terbuka, klik tombol **Edit mode** (ikon pensil di kanan atas).
+   - Klik **`+ Add new widget`** -> pilih kategori **Charts** -> pilih **Time series chart**.
+   - Pada bagian **Datasources**:
+     - Pilih *Device* -> **`RPi4-DS18B20-GPIO17`**.
+     - Pada *Series*, pilih key **`temperature_c`**, ubah label menjadi `Suhu (°C)` dan satuan (*Units*) menjadi `°C`.
+   - Klik **Add**.
+4. **Mengatur Jendela Waktu Real-Time**:
+   - Klik pengaturan **Timewindow** (ikon jam di atas dashboard), pilih **Real-time** -> **Last 15 minutes** (atau **Last 1 hour**), lalu klik **Update**.
+   - Klik tombol **Save** (centang/simpan di kanan atas) untuk menyimpan tata letak dashboard.
+
+### 6. Opsional Membuat Alarm Suhu Tinggi
+
+Jika Anda ingin ThingsBoard memunculkan alarm otomatis ketika suhu melampaui batas tertentu (misal `> 35 °C`):
+
+1. Buka menu **Profiles** -> **Device profiles** -> klik profil **`default`** (atau buat Device Profile khusus misal `Temperature-Sensor-Profile` dan arahkan device ke profil ini).
+2. Masuk ke mode Edit -> buka tab **Alarm rules** -> klik **Add alarm rule**.
+3. Isi **Alarm type**: `High Temperature`.
+4. Di bawah **Create alarm rules**:
+   - **Severity**: `Critical`
+   - Klik **Add alarm condition** -> klik **Add key filter**:
+     - **Key type**: `Time series`
+     - **Key name**: `temperature_c`
+     - **Value type**: `Numeric`
+     - **Operation**: `Greater than` -> masukkan nilai `35`
+5. Di bawah **Clear alarm rules** *(opsional agar alarm hilang otomatis saat suhu turun)*:
+   - Tambahkan kondisi `temperature_c` -> `Less than or equal` -> `33`.
+6. Klik **Apply changes**. Anda kemudian dapat menambahkan widget **Alarm widgets -> Alarms table** ke Dashboard Anda.
+
+---
+
+## Instalasi dan Menjalankan Kode Python
+
+### Setup Virtual Environment dan Dependensi
+
+Pada Raspberry Pi OS terbaru (*Bookworm*), instalasi `pip` global dibatasi oleh kebijakan PEP 668 (`externally-managed-environment`). Gunakan **Virtual Environment (`venv`)** berikut agar rapi dan bebas error:
+
+```bash
+# 1. Clone repository ini di Raspberry Pi 4
+git clone <URL_REPO_GITHUB_ANDA>
+cd rpi4-ds18b20-thingsboard
+
+# 2. Buat dan aktifkan Python virtual environment
+python3 -m venv venv
+source venv/bin/activate
+
+# 3. Instal dependensi (paho-mqtt & python-dotenv)
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+### Konfigurasi File .env
+
+Salin template `.env.example` menjadi `.env` lalu masukkan Access Token ThingsBoard Anda:
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Isi file `.env`:
+
+```ini
+THINGSBOARD_HOST=demo.thingsboard.io
+THINGSBOARD_PROTOCOL=mqtt
+THINGSBOARD_PORT=1883
+THINGSBOARD_USE_TLS=false
+THINGSBOARD_TOKEN=MASUKKAN_ACCESS_TOKEN_THINGSBOARD_ANDA_DI_SINI
+W1_GPIO_PIN=17
+DS18_SENSOR_ID=
+READ_INTERVAL=5
+```
+
+*(Catatan: File `.env` sudah masuk di `.gitignore` sehingga Access Token rahasia Anda aman dan tidak akan ikut ter-push ke GitHub).*
+
+### Perintah Menjalankan Script dan Opsi CLI
+
+Pastikan virtual environment aktif (`source venv/bin/activate`), lalu pilih mode eksekusi sesuai kebutuhan:
+
+1. **Menjalankan Normal (Baca Sensor DS18B20 di GPIO 17 & Kirim ke ThingsBoard):**
+
+   ```bash
+   python3 ds18b20_thingsboard.py
+   ```
+
+2. **Uji Baca Sensor Saja Tanpa Mengirim ke ThingsBoard (`--dry-run`):**
+
+   ```bash
+   python3 ds18b20_thingsboard.py --dry-run
+   ```
+
+3. **Uji Koneksi ThingsBoard Tanpa Sensor Fisik / dari Laptop (`--simulate`):**
+
+   ```bash
+   python3 ds18b20_thingsboard.py --simulate
+   ```
+
+4. **Menggunakan Protokol HTTP/HTTPS (Jika Port MQTT 1883 Diblokir Firewall):**
+
+   ```bash
+   # Ke ThingsBoard Cloud / Demo via HTTPS (port 443):
+   python3 ds18b20_thingsboard.py --protocol http --tls --port 443
+
+   # Ke ThingsBoard Lokal via HTTP (port 8080):
+   python3 ds18b20_thingsboard.py --host 192.168.1.100 --protocol http --port 8080
+   ```
+
+5. **Melihat Seluruh Parameter CLI:**
+
+   ```bash
+   python3 ds18b20_thingsboard.py --help
+   ```
+
+### Menjalankan Otomatis Saat Boot dengan systemd
+
+Agar script berjalan otomatis di latar belakang setiap kali Raspberry Pi 4 menyala (dan *auto-restart* jika jaringan sempat putus):
+
+1. Buat file service `systemd` (sesuaikan `/home/pi/rpi4-ds18b20-thingsboard` dan `User=pi` dengan username Raspberry Pi Anda):
+
+   ```bash
+   sudo nano /etc/systemd/system/ds18b20-thingsboard.service
+   ```
+
+2. Tempelkan konfigurasi berikut:
+
+   ```ini
+   [Unit]
+   Description=DS18B20 (GPIO 17) Telemetry Publisher to ThingsBoard
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   Type=simple
+   User=pi
+   WorkingDirectory=/home/pi/rpi4-ds18b20-thingsboard
+   ExecStart=/home/pi/rpi4-ds18b20-thingsboard/venv/bin/python /home/pi/rpi4-ds18b20-thingsboard/ds18b20_thingsboard.py
+   Restart=always
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+3. Aktifkan dan jalankan service:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ds18b20-thingsboard.service
+   sudo systemctl status ds18b20-thingsboard.service
+   ```
+
+4. Untuk melihat log pembacaan suhu secara *live*:
+
+   ```bash
+   journalctl -u ds18b20-thingsboard.service -f
+   ```
+
+---
+
+## Troubleshooting Masalah Umum
+
+| Gejala / Pesan Error | Penyebab Umum | Solusi Perbaikan |
+| :--- | :--- | :--- |
+| Folder `/sys/bus/w1/devices/` tidak ada | Overlay `w1-gpio` belum dimuat kernel | Tambahkan `dtoverlay=w1-gpio,gpiopin=17` di `/boot/firmware/config.txt` lalu reboot, atau jalankan `sudo dtoverlay w1-gpio gpiopin=17` |
+| Tidak ada folder `28-xxxx`, malah muncul `00-800000000000` yang berubah-ubah | Resistor pull-up `4.7 kΩ` belum terpasang atau longgar, atau salah colok pin GPIO | Pastikan resistor `4.7 kΩ` terhubung kuat antara `3.3V` (Pin 1) dan `GPIO 17` (Pin 11), serta kabel DATA benar di **Pin Fisik 11** |
+| Sensor terasa sangat panas saat disentuh | Kaki `VDD` dan `GND` terbalik pada kemasan TO-92 | **Segera cabut daya!** Cek kembali orientasi sisi datar sensor DS18B20: Kiri = `GND`, Tengah = `DQ`, Kanan = `VDD (3.3V)` |
+| Nilai suhu terbaca `85.0 °C` terus-menerus | Tegangan `VDD` sensor drop / kabel VCC putus sehingga masuk *parasitic power* tidak stabil | Cek sambungan kabel Merah dari `Pin 1 (3.3V)` ke kaki `VDD` sensor |
+| Error `Gagal autentikasi/koneksi MQTT (reason_code=4 atau 5)` | `THINGSBOARD_TOKEN` salah atau salah server (`demo.thingsboard.io` vs `thingsboard.cloud`) | Salin ulang **Access Token** dari menu *Devices -> Manage credentials* dan pastikan `THINGSBOARD_HOST` sesuai |
+| Koneksi MQTT *timeout* padahal internet aktif | Jaringan Wi-Fi kampus/kantor memblokir port TCP `1883` | Ubah `.env` menjadi `THINGSBOARD_PROTOCOL=http`, `THINGSBOARD_USE_TLS=true`, dan `THINGSBOARD_PORT=443` |
+
+---
+
+## Struktur Direktori Proyek
+
+```text
+rpi4-ds18b20-thingsboard/
+├── ds18b20_thingsboard.py   # Script utama pembaca DS18x20 (Non-GPIO 4) & publisher ThingsBoard
+├── wiring_diagram.svg       # Gambar skema visual wiring RPi 4 + DS18B20 di GPIO 17 (Pin 11)
+├── requirements.txt         # Daftar paket Python (paho-mqtt, python-dotenv)
+├── .env.example             # Template konfigurasi host, token ThingsBoard, dan GPIO pin
+├── .gitignore               # Mencegah file rahasia (.env) & cache Python ter-push ke GitHub
+└── README.md                # Dokumentasi lengkap proyek, wiring, 1-Wire, dan setup ThingsBoard
+```

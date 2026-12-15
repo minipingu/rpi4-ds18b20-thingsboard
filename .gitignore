@@ -1,0 +1,19 @@
+# Environment & secrets
+.env
+*.local
+
+# Python virtual environments & cache
+venv/
+.venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# OS & Editor metadata
+.DS_Store
+Thumbs.db
+.vscode/settings.json
