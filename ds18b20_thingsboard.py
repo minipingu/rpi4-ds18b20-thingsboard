@@ -9,8 +9,9 @@ tinggal colok ke port mana saja yang sudah diaktifkan), lalu mengirim data ke Th
 Cara Pakai di Thonny IDE (Raspberry Pi 4) — Tanpa Wajib Edit config.txt Manual:
   1. Buka file `ds18b20_thingsboard.py` ini di Thonny.
   2. Ganti nilai `THINGSBOARD_TOKEN` di bawah dengan Access Token Device Anda.
-  3. (Opsional) Sesuaikan daftar pin di `W1_GPIO_PINS` jika ada pin yang dipakai perangkat lain.
-  4. Klik tombol hijau Run (▶) atau tekan F5 — program otomatis mengaktifkan `dtoverlay w1-gpio`,
+  3. Isi `SUDO_PASSWORD` di bawah dengan password Raspberry Pi Anda jika `sudo` meminta password.
+  4. (Opsional) Sesuaikan daftar pin di `W1_GPIO_PINS` jika ada pin yang dipakai perangkat lain.
+  5. Klik tombol hijau Run (▶) atau tekan F5 — program otomatis mengaktifkan `dtoverlay w1-gpio`,
      modul `w1-therm`, internal pull-up port kosong, serta menginstal `paho-mqtt` bila belum ada!
 
 Opsional Jika Ingin Aktif Permanen Sejak Boot Awal (`/boot/firmware/config.txt`):
@@ -53,7 +54,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 # ==============================================================================
 # KONFIGURASI UTAMA (UBAH LANGSUNG DI SINI LALU KLIK TOMBOL RUN ▶ DI THONNY)
@@ -82,6 +83,7 @@ from typing import Any, Optional
 THINGSBOARD_HOST = "mqtt.eu.thingsboard.cloud"               # Host MQTT ThingsBoard (Default: Server EU)
 THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"      # URL Server ThingsBoard (Default: Server EU)
 THINGSBOARD_TOKEN = "GANTI_DENGAN_ACCESS_TOKEN_DEVICE_ANDA"  # <-- WAJIB GANTI dengan Access Token Device Anda
+SUDO_PASSWORD = ""                                           # <-- Isi password login Raspberry Pi jika sudo butuh password
 THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol: "mqtt" (default) atau "http"
 THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
 THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
@@ -111,6 +113,7 @@ DRY_RUN_MODE = False                                         # True = tes baca s
 # ==============================================================================
 
 W1_BASE_DIR = "/sys/bus/w1/devices"
+W1_PLATFORM_DRIVER_DIR = "/sys/bus/platform/drivers/w1-gpio"
 # Prefix family code Dallas 1-Wire untuk keluarga sensor suhu DS18:
 # 28 = DS18B20, 10 = DS18S20 / DS1820, 22 = DS1822, 3b = DS1825, 42 = DS28EA00
 DS18_FAMILY_PREFIXES = ("28-", "10-", "22-", "3b-", "42-")
@@ -165,6 +168,7 @@ class AppConfig:
     auto_pullup: bool = True
     auto_install_mqtt: bool = True
     auto_fallback_http: bool = True
+    sudo_password: str = ""
     explicit_host: Optional[str] = None
 
 
@@ -178,20 +182,18 @@ def _master_sort_key(master_path: str) -> tuple[int, str]:
     return (int(suffix), name) if suffix.isdigit() else (9999, name)
 
 
-def _resolve_master_gpio_pin(master_dir: Path) -> Optional[int]:
-    """
-    Mendeteksi nomor BCM GPIO dari sebuah `w1_bus_masterX` melalui sysfs Linux:
-      1. Properti Device Tree biner `of_node/gpios` (cell ke-2 big-endian 32-bit).
-      2. Fallback unit-address hex pada nama platform device `onewire@<hex>`.
-    """
+def _extract_gpio_pin_from_dt_node(node_dir: Path) -> Optional[int]:
+    """Mengekstrak nomor BCM GPIO dari sebuah node Device Tree `onewire@...`."""
     try:
-        resolved = master_dir.resolve()
+        resolved = node_dir.resolve()
     except OSError:
-        resolved = master_dir
+        resolved = node_dir
 
     gpios_candidates = (
+        node_dir / "of_node" / "gpios",
+        resolved / "of_node" / "gpios",
         resolved.parent / "of_node" / "gpios",
-        master_dir / "device" / "of_node" / "gpios",
+        node_dir / "device" / "of_node" / "gpios",
     )
     for gpios_file in gpios_candidates:
         try:
@@ -202,8 +204,8 @@ def _resolve_master_gpio_pin(master_dir: Path) -> Optional[int]:
         except OSError:
             continue
 
-    for ancestor in (resolved.parent, resolved):
-        node_name = ancestor.name
+    for candidate_path in (node_dir, resolved, resolved.parent):
+        node_name = candidate_path.name
         if node_name.startswith("onewire@"):
             unit_hex = node_name.split("@", 1)[1]
             if unit_hex == "0":
@@ -212,23 +214,75 @@ def _resolve_master_gpio_pin(master_dir: Path) -> Optional[int]:
                 return int(unit_hex, 16)
             except ValueError:
                 return None
+        elif node_name == "onewire":
+            return 4
 
     return None
 
 
-def discover_w1_masters(base_dir: str = W1_BASE_DIR) -> list[W1MasterBus]:
+def _resolve_master_gpio_pin(master_dir: Path) -> Optional[int]:
+    """Mendeteksi nomor BCM GPIO langsung dari direktori `w1_bus_masterX` bila tersedia."""
+    return _extract_gpio_pin_from_dt_node(master_dir)
+
+
+def discover_platform_w1_pins(platform_driver_dir: str = W1_PLATFORM_DRIVER_DIR) -> list[int]:
+    """
+    Mendeteksi seluruh nomor BCM GPIO `w1-gpio` yang sudah aktif di kernel melalui
+    `/sys/bus/platform/drivers/w1-gpio/onewire*`, diurutkan berdasarkan urutan binding
+    driver (`lstat().st_ino` di kernfs) agar selaras dengan urutan `w1_bus_master1..N`.
+    """
+    if not os.path.isdir(platform_driver_dir):
+        return []
+
+    entries_with_ino: list[tuple[int, str, int]] = []
+    try:
+        names = os.listdir(platform_driver_dir)
+    except OSError:
+        return []
+
+    for name in names:
+        if not name.startswith("onewire"):
+            continue
+        entry_path = Path(platform_driver_dir) / name
+        pin = _extract_gpio_pin_from_dt_node(entry_path)
+        if pin is None:
+            continue
+        try:
+            ino = entry_path.lstat().st_ino
+        except OSError:
+            ino = 0
+        entries_with_ino.append((ino, name, pin))
+
+    entries_with_ino.sort(key=lambda item: (item[0], item[1]))
+    ordered_pins: list[int] = []
+    for _ino, _name, pin in entries_with_ino:
+        if pin not in ordered_pins:
+            ordered_pins.append(pin)
+    return ordered_pins
+
+
+def discover_w1_masters(
+    base_dir: str = W1_BASE_DIR,
+    platform_driver_dir: str = W1_PLATFORM_DRIVER_DIR,
+) -> list[W1MasterBus]:
     """Memindai seluruh bus master 1-Wire aktif (`w1_bus_master*`) beserta pin GPIO & sensornya."""
     if not os.path.isdir(base_dir):
         return []
 
+    platform_pins = discover_platform_w1_pins(platform_driver_dir=platform_driver_dir)
     masters: list[W1MasterBus] = []
     pattern = os.path.join(base_dir, "w1_bus_master*")
-    for full_path in sorted(glob.glob(pattern), key=_master_sort_key):
+    master_paths = sorted(glob.glob(pattern), key=_master_sort_key)
+
+    for idx, full_path in enumerate(master_paths):
         master_dir = Path(full_path)
         if not master_dir.is_dir():
             continue
 
         gpio_pin = _resolve_master_gpio_pin(master_dir)
+        if gpio_pin is None and idx < len(platform_pins):
+            gpio_pin = platform_pins[idx]
+
         slaves_file = master_dir / "w1_master_slaves"
         sensor_ids: list[str] = []
         if slaves_file.is_file():
@@ -262,19 +316,72 @@ def _find_system_binary(name: str) -> Optional[str]:
     return None
 
 
-def _build_privileged_cmd(binary_path: str, *args: str) -> Optional[list[str]]:
+def _can_run_privileged() -> bool:
     if getattr(os, "geteuid", lambda: -1)() == 0:
-        return [binary_path, *args]
+        return True
+    return _find_system_binary("sudo") is not None
+
+
+def _run_privileged_cmd(
+    binary_path: str,
+    args: Sequence[str],
+    sudo_password: str = "",
+    timeout: float = 10.0,
+    extra_env: Optional[dict[str, str]] = None,
+) -> subprocess.CompletedProcess[str]:
+    """
+    Menjalankan perintah berhak akses root:
+      - Jika sudah root: langsung eksekusi binary.
+      - Jika `sudo_password` diisi: gunakan `sudo -S -p ""` lewat stdin (tanpa membocorkan password ke log).
+      - Jika `sudo_password` kosong: gunakan `sudo -n` (non-interaktif agar tidak hang di Thonny).
+    """
+    env = {**os.environ, **(extra_env or {})}
+    if getattr(os, "geteuid", lambda: -1)() == 0:
+        return subprocess.run(
+            [binary_path, *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+
     sudo_path = _find_system_binary("sudo")
-    if sudo_path:
-        return [sudo_path, "-n", binary_path, *args]
-    return None
+    if sudo_path is None:
+        return subprocess.CompletedProcess(
+            [binary_path, *args],
+            returncode=127,
+            stdout="",
+            stderr="perintah 'sudo' tidak ditemukan di sistem",
+        )
+
+    if sudo_password:
+        return subprocess.run(
+            [sudo_path, "-S", "-p", "", binary_path, *args],
+            input=f"{sudo_password}\n",
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+
+    return subprocess.run(
+        [sudo_path, "-n", binary_path, *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+    )
 
 
 def ensure_w1_kernel_overlays(
     target_pins: tuple[int, ...],
+    sudo_password: str = "",
     base_dir: str = W1_BASE_DIR,
     therm_module_dir: str = "/sys/module/w1_therm",
+    platform_driver_dir: str = W1_PLATFORM_DRIVER_DIR,
 ) -> list[int]:
     """
     Mengaktifkan `dtoverlay w1-gpio gpiopin=<pin>` dan modul `w1-therm` secara otomatis di runtime
@@ -284,8 +391,9 @@ def ensure_w1_kernel_overlays(
     if not target_pins or not sys.platform.startswith("linux"):
         return []
 
-    masters = discover_w1_masters(base_dir=base_dir)
-    already_active = {m.gpio_pin for m in masters if m.gpio_pin is not None}
+    masters = discover_w1_masters(base_dir=base_dir, platform_driver_dir=platform_driver_dir)
+    platform_pins = set(discover_platform_w1_pins(platform_driver_dir=platform_driver_dir))
+    already_active = {m.gpio_pin for m in masters if m.gpio_pin is not None} | platform_pins
 
     missing_pins: list[int] = []
     seen_pins: set[int] = set()
@@ -304,6 +412,7 @@ def ensure_w1_kernel_overlays(
         return []
 
     newly_activated: list[int] = []
+    auth_failed = False
     if missing_pins:
         dtoverlay_bin = _find_system_binary("dtoverlay")
         if dtoverlay_bin is None:
@@ -311,7 +420,7 @@ def ensure_w1_kernel_overlays(
                 "Perintah 'dtoverlay' tidak ditemukan; lewati auto-aktivasi port %s.",
                 missing_pins,
             )
-        elif _build_privileged_cmd(dtoverlay_bin) is None:
+        elif not _can_run_privileged():
             logger.warning(
                 "Tidak memiliki akses root/sudo untuk menjalankan 'dtoverlay' pada port %s.",
                 missing_pins,
@@ -324,16 +433,12 @@ def ensure_w1_kernel_overlays(
             )
             failed_pins: list[int] = []
             last_error = ""
-            for pin in missing_pins:
-                cmd = _build_privileged_cmd(dtoverlay_bin, "w1-gpio", f"gpiopin={pin}")
-                if cmd is None:
-                    break
+            for idx, pin in enumerate(missing_pins):
                 try:
-                    proc = subprocess.run(
-                        cmd,
-                        check=False,
-                        capture_output=True,
-                        text=True,
+                    proc = _run_privileged_cmd(
+                        dtoverlay_bin,
+                        ("w1-gpio", f"gpiopin={pin}"),
+                        sudo_password=sudo_password,
                         timeout=5.0,
                     )
                     if proc.returncode == 0:
@@ -342,8 +447,17 @@ def ensure_w1_kernel_overlays(
                         err_text = (proc.stderr or proc.stdout).strip()
                         last_error = err_text or f"exit={proc.returncode}"
                         failed_pins.append(pin)
-                        if "password is required" in err_text.lower() or "terminal is required" in err_text.lower():
-                            failed_pins.extend(p for p in missing_pins if p > pin and p not in failed_pins)
+                        lower_err = err_text.lower()
+                        if (
+                            "password is required" in lower_err
+                            or "terminal is required" in lower_err
+                            or "sorry, try again" in lower_err
+                            or "incorrect password" in lower_err
+                        ):
+                            auth_failed = True
+                            failed_pins.extend(
+                                rem_pin for rem_pin in missing_pins[idx + 1 :] if rem_pin not in failed_pins
+                            )
                             break
                 except (OSError, subprocess.SubprocessError) as exc:
                     last_error = str(exc)
@@ -356,22 +470,26 @@ def ensure_w1_kernel_overlays(
                     ", ".join(f"GPIO {p}" for p in newly_activated),
                 )
             if failed_pins:
+                hint = (
+                    " -> Isi variabel SUDO_PASSWORD di bagian paling atas ds18b20_thingsboard.py dengan password login Raspberry Pi Anda!"
+                    if auth_failed
+                    else ""
+                )
                 logger.warning(
-                    "Sebagian port gagal diaktifkan otomatis (%s): %s",
+                    "Sebagian port gagal diaktifkan otomatis (%s): %s%s",
                     ", ".join(f"GPIO {p}" for p in failed_pins),
                     last_error,
+                    hint,
                 )
 
-    if not os.path.isdir(therm_module_dir) and (already_active or newly_activated):
+    if not auth_failed and not os.path.isdir(therm_module_dir) and (already_active or newly_activated):
         modprobe_bin = _find_system_binary("modprobe")
-        mod_cmd = _build_privileged_cmd(modprobe_bin, "w1-therm") if modprobe_bin else None
-        if mod_cmd is not None:
+        if modprobe_bin and _can_run_privileged():
             try:
-                mod_proc = subprocess.run(
-                    mod_cmd,
-                    check=False,
-                    capture_output=True,
-                    text=True,
+                mod_proc = _run_privileged_cmd(
+                    modprobe_bin,
+                    ("w1-therm",),
+                    sudo_password=sudo_password,
                     timeout=5.0,
                 )
                 if mod_proc.returncode == 0:
@@ -385,7 +503,7 @@ def ensure_w1_kernel_overlays(
     return newly_activated
 
 
-def enable_idle_port_pullups(gpio_pins: list[int]) -> Optional[str]:
+def enable_idle_port_pullups(gpio_pins: list[int], sudo_password: str = "") -> Optional[str]:
     """
     Mengaktifkan internal pull-up (~50 kOhm) pada pin `w1-gpio` yang aktif di Raspberry Pi OS.
     Mencegah port yang belum dicolok sensor (floating) memunculkan ghost device `00-xxxx`
@@ -400,7 +518,7 @@ def enable_idle_port_pullups(gpio_pins: list[int]) -> Optional[str]:
 
     pins_csv = ",".join(str(pin) for pin in valid_pins)
     for tool_name in ("pinctrl", "raspi-gpio"):
-        tool_path = shutil.which(tool_name)
+        tool_path = _find_system_binary(tool_name)
         if not tool_path:
             continue
         try:
@@ -413,10 +531,23 @@ def enable_idle_port_pullups(gpio_pins: list[int]) -> Optional[str]:
             )
             if proc.returncode == 0:
                 return f"{tool_name} set {pins_csv} pu"
-            stderr_msg = proc.stderr.strip() or proc.stdout.strip()
+
+            if _can_run_privileged():
+                priv_proc = _run_privileged_cmd(
+                    tool_path,
+                    ("set", pins_csv, "pu"),
+                    sudo_password=sudo_password,
+                    timeout=5.0,
+                )
+                if priv_proc.returncode == 0:
+                    return f"sudo {tool_name} set {pins_csv} pu"
+                stderr_msg = (priv_proc.stderr or priv_proc.stdout).strip()
+            else:
+                stderr_msg = (proc.stderr or proc.stdout).strip()
+
             logger.warning(
                 "Gagal mengaktifkan internal pull-up otomatis via %s (%s). "
-                "Jalankan manual sekali: sudo %s set %s pu",
+                "Isi SUDO_PASSWORD di atas kode atau jalankan: sudo %s set %s pu",
                 tool_name,
                 stderr_msg or f"exit={proc.returncode}",
                 tool_name,
@@ -650,12 +781,12 @@ def _clear_partial_paho_modules() -> None:
     importlib.invalidate_caches()
 
 
-def ensure_paho_mqtt_module(auto_install: bool = True) -> Any:
+def ensure_paho_mqtt_module(auto_install: bool = True, sudo_password: str = "") -> Any:
     """
     Memuat modul `paho.mqtt.client`. Jika belum terpasang dan `auto_install=True`,
     menginstal otomatis secara aman:
       1) `python -m pip install --target <.vendor> paho-mqtt` (tanpa sudo & lolos PEP 668 Bookworm).
-      2) Fallback Linux non-interaktif `sudo -n apt-get install -y python3-paho-mqtt`.
+      2) Fallback Linux `sudo apt-get install -y python3-paho-mqtt` (mendukung `SUDO_PASSWORD`).
     """
     _activate_existing_vendor_dirs()
     try:
@@ -706,25 +837,17 @@ def ensure_paho_mqtt_module(auto_install: bool = True) -> Any:
     except (OSError, subprocess.SubprocessError, ImportError) as exc:
         errors.append(f"pip: {exc}")
 
-    if sys.platform.startswith("linux") and shutil.which("apt-get"):
-        is_root = getattr(os, "geteuid", lambda: -1)() == 0
-        apt_cmd: Optional[list[str]] = None
-        if is_root:
-            apt_cmd = ["apt-get", "install", "-y", "python3-paho-mqtt"]
-        elif shutil.which("sudo"):
-            apt_cmd = ["sudo", "-n", "apt-get", "install", "-y", "python3-paho-mqtt"]
-
-        if apt_cmd is not None:
-            logger.info("Mencoba fallback instalasi otomatis via '%s'...", " ".join(apt_cmd))
+    if sys.platform.startswith("linux"):
+        apt_bin = _find_system_binary("apt-get")
+        if apt_bin and _can_run_privileged():
+            logger.info("Mencoba fallback instalasi otomatis 'python3-paho-mqtt' via apt-get...")
             try:
-                apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-                apt_proc = subprocess.run(
-                    apt_cmd,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    env=apt_env,
+                apt_proc = _run_privileged_cmd(
+                    apt_bin,
+                    ("install", "-y", "python3-paho-mqtt"),
+                    sudo_password=sudo_password,
                     timeout=90.0,
+                    extra_env={"DEBIAN_FRONTEND": "noninteractive"},
                 )
                 if apt_proc.returncode == 0:
                     dist_pkgs = "/usr/lib/python3/dist-packages"
@@ -792,7 +915,10 @@ class ThingsBoardPublisher:
 
     def _connect_mqtt(self) -> None:
         try:
-            mqtt = ensure_paho_mqtt_module(auto_install=self.config.auto_install_mqtt)
+            mqtt = ensure_paho_mqtt_module(
+                auto_install=self.config.auto_install_mqtt,
+                sudo_password=self.config.sudo_password,
+            )
         except RuntimeError as exc:
             if self.config.auto_fallback_http:
                 self._activate_http_fallback(str(exc))
@@ -1034,6 +1160,11 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         help="Access Token Device ThingsBoard",
     )
     parser.add_argument(
+        "--sudo-password",
+        default=SUDO_PASSWORD or os.environ.get("RPI_SUDO_PASSWORD", ""),
+        help="Password sudo Raspberry Pi untuk auto-overlay dtoverlay/modprobe (default: SUDO_PASSWORD)",
+    )
+    parser.add_argument(
         "--gpio-pin",
         type=int,
         default=W1_GPIO_PIN,
@@ -1148,6 +1279,7 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         auto_pullup=AUTO_PULL_UP_IDLE_PORTS and not args.no_auto_pullup,
         auto_install_mqtt=AUTO_INSTALL_PAHO_MQTT and not args.no_auto_install,
         auto_fallback_http=AUTO_FALLBACK_HTTP and not args.no_http_fallback,
+        sudo_password=args.sudo_password,
         explicit_host=args.host,
     )
 
@@ -1218,12 +1350,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             target_overlay_pins = (
                 (config.gpio_pin,) if config.gpio_pin > 0 else config.gpio_pins
             )
-            newly_activated = ensure_w1_kernel_overlays(target_pins=target_overlay_pins)
+            newly_activated = ensure_w1_kernel_overlays(
+                target_pins=target_overlay_pins,
+                sudo_password=config.sudo_password,
+            )
         else:
             newly_activated = []
 
         masters = discover_w1_masters()
         active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+        if not active_pins:
+            active_pins = discover_platform_w1_pins()
         if active_pins:
             logger.info(
                 "Port GPIO 1-Wire aktif di kernel (%d port, siap tinggal colok): %s",
@@ -1231,7 +1368,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 ", ".join(f"GPIO {p}" for p in active_pins),
             )
             if config.auto_pullup:
-                pullup_cmd = enable_idle_port_pullups(active_pins)
+                pullup_cmd = enable_idle_port_pullups(
+                    active_pins,
+                    sudo_password=config.sudo_password,
+                )
                 if pullup_cmd:
                     logger.info(
                         "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",

@@ -10,7 +10,7 @@ Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS
 > **Cara Cepat Mengaktifkan Semua 17 Port GPIO Bebas Sekaligus (Siap Tinggal Colok):**
 >
 > 1. **Hardware Wajib di Kabel/Modul Sensor:** Gunakan modul DS18B20 yang sudah ber-resistor `4.7 kΩ` (mis. KY-001) **atau** pasang resistor pull-up **`4.7 kΩ`** langsung pada ujung konektor kabel sensor di antara jalur **`VDD (3.3V)`** dan **`DATA`**, sehingga Anda bebas memindah-mindah colokan kabel `DATA` ke port GPIO mana pun.
-> 2. **Otomatis Saat Klik Run (`AUTO_ENABLE_W1_OVERLAY = True`):** Anda **tidak wajib** mengedit `config.txt` manual — cukup atur daftar pin di `W1_GPIO_PINS` pada `ds18b20_thingsboard.py` lalu klik **Run (`▶`)** di Thonny. Program otomatis mengaktifkan `dtoverlay w1-gpio` dan `modprobe w1-therm` untuk semua pin di daftar tersebut yang belum aktif tanpa perlu reboot.
+> 2. **Otomatis Saat Klik Run (`AUTO_ENABLE_W1_OVERLAY = True`):** Anda **tidak wajib** mengedit `config.txt` manual — cukup isi `SUDO_PASSWORD` (jika `sudo` di Raspberry Pi Anda meminta password) dan daftar pin `W1_GPIO_PINS` di bagian paling atas `ds18b20_thingsboard.py`, lalu klik **Run (`▶`)** di Thonny. Program otomatis mengaktifkan `dtoverlay w1-gpio` dan `modprobe w1-therm` untuk semua pin yang belum aktif tanpa perlu reboot.
 > 3. **Opsional Setup Permanen Sejak Boot (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)* jika ingin ke-17 port sudah aktif sejak awal Raspberry Pi menyala:
 >    ```ini
 >    dtoverlay=w1-gpio,gpiopin=4
@@ -533,12 +533,13 @@ Anda **tidak wajib** menginstal `paho-mqtt` secara manual lagi:
 ### 2. Edit Variabel ThingsBoard Langsung di Atas Kode
 
 1. Buka file [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py) di **Thonny** (*File -> Open...*).
-2. Lihat bagian paling atas kode — ganti **`THINGSBOARD_TOKEN`** dengan Access Token dari device ThingsBoard Anda:
+2. Lihat bagian paling atas kode — ganti **`THINGSBOARD_TOKEN`** dengan Access Token dari device ThingsBoard Anda, serta isi **`SUDO_PASSWORD`** dengan password login Raspberry Pi Anda jika `sudo` di OS Anda meminta password (agar auto-aktivasi `dtoverlay` 17 port berjalan otomatis tanpa gagal `sudo: a password is required`):
 
 ```python
 THINGSBOARD_HOST = "mqtt.eu.thingsboard.cloud"               # Host MQTT ThingsBoard (Default: Server EU)
 THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"      # URL Server ThingsBoard (Default: Server EU)
 THINGSBOARD_TOKEN = "MASUKKAN_ACCESS_TOKEN_DEVICE_ANDA"      # <-- WAJIB GANTI DI SINI
+SUDO_PASSWORD = ""                                           # <-- Isi password login Raspberry Pi jika sudo butuh password
 THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol: "mqtt" (default) atau "http"
 THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
 THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
@@ -559,6 +560,9 @@ AUTO_FALLBACK_HTTP = True                                    # True = otomatis b
 SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa sensor fisik
 DRY_RUN_MODE = False                                         # True = tes baca sensor di Shell Thonny tanpa ThingsBoard
 ```
+
+> [!CAUTION]
+> **Keamanan Kredensial:** Jangan meng-commit atau meng-upload file `ds18b20_thingsboard.py` ke repositori publik (GitHub) dalam keadaan `THINGSBOARD_TOKEN` atau `SUDO_PASSWORD` berisi password/token asli Anda. Untuk pemakaian via terminal/service, Anda juga bisa mengosongkan `SUDO_PASSWORD = ""` di kode dan memakai environment variable `RPI_SUDO_PASSWORD`.
 
 ### 3. Keterangan Jika Menggunakan Server ThingsBoard Berbeda
 
@@ -635,6 +639,7 @@ Lalu aktifkan dengan `sudo systemctl daemon-reload && sudo systemctl enable --no
 | Sensor terasa sangat panas saat disentuh | Kaki `VDD` dan `GND` terbalik pada kemasan TO-92 | **Segera cabut daya!** Cek kembali orientasi sisi datar sensor DS18B20: Kiri = `GND`, Tengah = `DQ`, Kanan = `VDD (3.3V)` |
 | Nilai suhu terbaca `85.0 °C` terus-menerus | Tegangan `VDD` sensor drop / kabel VCC putus sehingga masuk *parasitic power* tidak stabil | Cek sambungan kabel Merah dari `Pin 1 (3.3V)` ke kaki `VDD` sensor |
 | Error `Gagal autentikasi/koneksi MQTT (reason_code=4 atau 5)` | `THINGSBOARD_TOKEN` salah atau server di kode berbeda dengan tempat akun dibuat (mis. EU vs US vs Demo) | Cek URL dashboard ThingsBoard Anda lalu sesuaikan `THINGSBOARD_HOST` & `THINGSBOARD_TOKEN` di bagian atas `ds18b20_thingsboard.py` |
+| Muncul peringatan `Sebagian port gagal diaktifkan otomatis (...): sudo: a password is required` | Akun Raspberry Pi OS membutuhkan password untuk perintah `sudo dtoverlay` | Isi variabel **`SUDO_PASSWORD = "password_rpi_anda"`** di bagian paling atas `ds18b20_thingsboard.py` (di bawah `THINGSBOARD_TOKEN`), lalu klik **Run (`▶`)** lagi |
 | Muncul pesan `Auto-install 'paho-mqtt' tidak berhasil -> Otomatis beralih ke protokol HTTP/HTTPS` | Raspberry Pi tidak memiliki akses internet ke PyPI/APT saat pertama kali dijalankan | Data **tetap terkirim** lewat HTTP/HTTPS; jika butuh MQTT di jaringan offline, instal sekali saat ada internet: `sudo apt install -y python3-paho-mqtt` |
 | Koneksi MQTT *timeout* padahal internet aktif | Jaringan Wi-Fi kampus/sekolah memblokir port TCP `1883` | Ubah `THINGSBOARD_PROTOCOL = "http"` di bagian atas `ds18b20_thingsboard.py` (otomatis memakai HTTPS port `443`) |
 
