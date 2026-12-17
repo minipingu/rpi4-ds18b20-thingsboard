@@ -1,13 +1,20 @@
 # Raspberry Pi 4 + Sensor Suhu DS18B20 Multi-Port (Tinggal Colok di Semua Port Bebas) + ThingsBoard IoT
 
-Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan mode **Multi-Port 1-Wire (Plug-and-Play / Tinggal Colok)** di **seluruh 17 port GPIO bebas** (`GPIO 4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27`), kemudian mengirimkan data telemetri suhu beserta nomor pin GPIO yang terdeteksi secara real-time ke **ThingsBoard** melalui **MQTT** atau **HTTP REST API**.
+> [!WARNING]
+> ### WAJIB AKTIFKAN 1-WIRE DI MENU INTERFACES RASPBERRY PI OS TERLEBIH DAHULU!
+> Sebelum menyambungkan sensor DS18B20 atau menjalankan program Python ini, Anda **HARUS menyalakan `1-Wire`** pada menu pengaturan **Interfaces** di **Raspberry Pi OS**:
+> 1. Klik ikon **Raspberry Pi** di pojok kiri atas desktop -> pilih **Preferences** -> klik **Raspberry Pi Configuration** *(atau **Control Centre** pada RPi OS terbaru)*.
+> 2. Buka tab **Interfaces**.
+> 3. Pada baris **`1-Wire:`**, geser sakelar (*toggle*) ke kanan hingga **ON / Aktif** (berwarna merah).
+> 4. Klik **OK**, lalu **Reboot** Raspberry Pi Anda apabila diminta.
+
+![Screenshot Menyalakan 1-Wire di Menu Interfaces Raspberry Pi OS](./rpi_interfaces_1wire.svg)
+
+Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan mode **Multi-Port 1-Wire (Plug-and-Play / Tinggal Colok)** di **seluruh 17 port GPIO bebas** (`GPIO 4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27`), kemudian mengirimkan data telemetri suhu (`°C`) secara real-time ke **ThingsBoard** melalui **MQTT** atau **HTTP REST API**.
 
 > [!IMPORTANT]
-> ### WAJIB SETUP MULTI-PORT 1-WIRE (TINGGAL COLOK DI SEMUA PORT BEBAS)!
-> Sensor DS18B20 **100% WAJIB** menggunakan driver kernel **1-Wire (`w1-gpio` & `w1-therm`)**.
-> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` hanya mengaktifkan **GPIO 4 saja** sementara 16 port lainnya tetap mati.
->
-> **Cara Cepat Mengaktifkan Semua 17 Port GPIO Bebas Sekaligus (Siap Tinggal Colok):**
+> ### SETUP MULTI-PORT 1-WIRE (TINGGAL COLOK DI SEMUA 17 PORT BEBAS)
+> Menyalakan `1-Wire` di menu **Interfaces** secara standar baru mengaktifkan **`GPIO 4` (Pin Fisik 7)**. Agar **16 port bebas lainnya** juga aktif dan siap tinggal colok:
 >
 > 1. **Hardware Wajib di Kabel/Modul Sensor:** Gunakan modul DS18B20 yang sudah ber-resistor `4.7 kΩ` (mis. KY-001) **atau** pasang resistor pull-up **`4.7 kΩ`** langsung pada ujung konektor kabel sensor di antara jalur **`VDD (3.3V)`** dan **`DATA`**, sehingga Anda bebas memindah-mindah colokan kabel `DATA` ke port GPIO mana pun.
 > 2. **Otomatis Saat Klik Run (`AUTO_ENABLE_W1_OVERLAY = True`):** Anda **tidak wajib** mengedit `config.txt` manual — cukup isi `SUDO_PASSWORD` (jika `sudo` di Raspberry Pi Anda meminta password) dan daftar pin `W1_GPIO_PINS` di bagian paling atas `ds18b20_thingsboard.py`, lalu klik **Run (`▶`)** di Thonny. Program otomatis mengaktifkan `dtoverlay w1-gpio` dan `modprobe w1-therm` untuk semua pin yang belum aktif tanpa perlu reboot.
@@ -635,7 +642,8 @@ Lalu aktifkan dengan `sudo systemctl daemon-reload && sudo systemctl enable --no
 ```text
 rpi4-ds18b20-thingsboard/
 ├── ds18b20_thingsboard.py   # Script Python siap jalankan di Thonny (variabel langsung di atas kode)
-├── wiring_diagram.svg       # Gambar skema visual wiring RPi 4 + DS18B20 di GPIO 17 (Pin 11)
+├── rpi_interfaces_1wire.svg # Screenshot panduan menyalakan 1-Wire di menu Interfaces Raspberry Pi OS
+├── wiring_diagram.svg       # Gambar skema visual wiring RPi 4 + DS18B20 + resistor pull-up 4.7 kΩ
 ├── requirements.txt         # Daftar paket Python (paho-mqtt)
 ├── .gitignore               # Daftar file cache Python yang diabaikan Git
 └── README.md                # Dokumentasi lengkap 1-Wire non-GPIO4, Thonny, dan ThingsBoard

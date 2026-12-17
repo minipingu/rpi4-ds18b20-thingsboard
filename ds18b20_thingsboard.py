@@ -87,7 +87,10 @@ THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol:
 THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
 THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
 THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"           # Topic MQTT telemetri standar ThingsBoard
-THINGSBOARD_HTTP_TIMEOUT = 10                                # Batas waktu tunggu HTTP/HTTPS (detik)
+THINGSBOARD_HTTP_TIMEOUT = 10
+                                # Batas waktu tunggu HTTP/HTTPS (detik)
+# [WARNING WAJIB]: HARUS AKTIFKAN 1-WIRE DI MENU INTERFACES RASPBERRY PI OS TERLEBIH DAHULU!
+# (Menu Raspberry Pi -> Preferences -> Raspberry Pi Configuration / Control Centre -> Tab Interfaces -> 1-Wire: ON -> OK -> Reboot)
 
 # Daftar 17 port BCM GPIO Raspberry Pi 4 yang 100% bebas fungsi khusus default
 # (bebas dari I2C GPIO 2-3, UART GPIO 14-15, SPI0 GPIO 7-11, & HAT EEPROM GPIO 0-1):

@@ -1,0 +1,183 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 560" width="940" height="560" font-family="Piboto, Liberation Sans, Segoe UI, Arial, sans-serif">
+  <defs>
+    <linearGradient id="desktopBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2b4c7e"/>
+      <stop offset="55%" stop-color="#3b6998"/>
+      <stop offset="100%" stop-color="#1e3557"/>
+    </linearGradient>
+    <filter id="winShadow" x="-6%" y="-6%" width="114%" height="116%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+    <filter id="menuShadow" x="-6%" y="-6%" width="116%" height="118%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <!-- Raspberry Pi OS Desktop Wallpaper -->
+  <rect width="940" height="560" rx="10" fill="url(#desktopBg)"/>
+
+  <!-- Top Taskbar (PiXflat Panel) -->
+  <rect x="0" y="0" width="940" height="34" fill="#e8e8e8" stroke="#c8c8c8" stroke-width="1"/>
+  <!-- Raspberry Pi Menu Button (Active/Pressed) -->
+  <rect x="4" y="3" width="46" height="28" rx="4" fill="#d0d0d0" stroke="#b5b5b5" stroke-width="1"/>
+  <!-- Raspberry Berry Icon -->
+  <g transform="translate(18, 7)">
+    <ellipse cx="6" cy="3" rx="3.2" ry="2.2" transform="rotate(-25 6 3)" fill="#2e8b57"/>
+    <ellipse cx="12" cy="3" rx="3.2" ry="2.2" transform="rotate(25 12 3)" fill="#2e8b57"/>
+    <circle cx="9" cy="11.5" r="6.8" fill="#c51a4a"/>
+    <circle cx="6.5" cy="9.5" r="1.7" fill="#e03e6d"/>
+    <circle cx="11.5" cy="9.5" r="1.7" fill="#e03e6d"/>
+    <circle cx="9" cy="12.2" r="1.8" fill="#e03e6d"/>
+    <circle cx="6.8" cy="14" r="1.5" fill="#e03e6d"/>
+    <circle cx="11.2" cy="14" r="1.5" fill="#e03e6d"/>
+  </g>
+  <!-- Taskbar Right Clock & Tray -->
+  <text x="922" y="22" fill="#2e2e2e" font-size="13" font-weight="600" text-anchor="end">11:30</text>
+  <circle cx="852" cy="17" r="5" fill="#2563eb"/>
+  <rect x="866" y="11" width="14" height="11" rx="2" fill="none" stroke="#444444" stroke-width="1.5"/>
+
+  <!-- Start Menu Dropdown (Left) -->
+  <g filter="url(#menuShadow)">
+    <rect x="6" y="35" width="185" height="218" rx="4" fill="#f5f5f5" stroke="#bcbcbc" stroke-width="1"/>
+    <text x="20" y="60" fill="#333333" font-size="12.5">Programming</text>
+    <text x="176" y="60" fill="#666666" font-size="11" text-anchor="end">▸</text>
+    <text x="20" y="86" fill="#333333" font-size="12.5">Internet</text>
+    <text x="176" y="86" fill="#666666" font-size="11" text-anchor="end">▸</text>
+    <text x="20" y="112" fill="#333333" font-size="12.5">Sound &amp; Video</text>
+    <text x="176" y="112" fill="#666666" font-size="11" text-anchor="end">▸</text>
+    <text x="20" y="138" fill="#333333" font-size="12.5">Accessories</text>
+    <text x="176" y="138" fill="#666666" font-size="11" text-anchor="end">▸</text>
+    <line x1="12" y1="152" x2="184" y2="152" stroke="#dcdcdc" stroke-width="1"/>
+
+    <!-- Highlighted Preferences Row -->
+    <rect x="8" y="158" width="181" height="28" rx="3" fill="#c51a4a"/>
+    <text x="20" y="177" fill="#ffffff" font-size="12.5" font-weight="700">Preferences</text>
+    <text x="176" y="177" fill="#ffffff" font-size="11" text-anchor="end">▸</text>
+
+    <text x="20" y="206" fill="#333333" font-size="12.5">Help</text>
+    <text x="20" y="234" fill="#333333" font-size="12.5">Logout...</text>
+  </g>
+
+  <!-- Submenu Preferences -> Raspberry Pi Configuration -->
+  <g filter="url(#menuShadow)">
+    <rect x="192" y="152" width="222" height="94" rx="4" fill="#f5f5f5" stroke="#bcbcbc" stroke-width="1"/>
+    <text x="206" y="176" fill="#333333" font-size="12">Appearance Settings</text>
+    <rect x="194" y="185" width="218" height="28" rx="3" fill="#c51a4a"/>
+    <text x="206" y="204" fill="#ffffff" font-size="12.5" font-weight="700">Raspberry Pi Configuration</text>
+    <text x="206" y="232" fill="#333333" font-size="12">Recommended Software</text>
+  </g>
+
+  <!-- Step 1 Callout Badge -->
+  <circle cx="176" cy="268" r="14" fill="#f59e0b" stroke="#ffffff" stroke-width="2"/>
+  <text x="176" y="273" fill="#111827" font-size="13" font-weight="800" text-anchor="middle">1</text>
+  <rect x="20" y="286" width="320" height="44" rx="6" fill="#111827" fill-opacity="0.88" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="32" y="305" fill="#fef3c7" font-size="12" font-weight="700">Langkah 1: Buka Menu Preferences</text>
+  <text x="32" y="322" fill="#e5e7eb" font-size="11">Klik Raspberry Pi Configuration (atau Control Centre)</text>
+  <line x1="196" y1="258" x2="255" y2="214" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="4,3"/>
+
+  <!-- Main Window: Raspberry Pi Configuration (rc_gui PiXflat GTK3) -->
+  <g filter="url(#winShadow)">
+    <!-- Window Frame -->
+    <rect x="430" y="54" width="484" height="480" rx="7" fill="#ededed" stroke="#9ca3af" stroke-width="1.5"/>
+
+    <!-- Window Title Bar (PiXflat style matching Bookworm) -->
+    <path d="M430 61 Q430 54 437 54 L907 54 Q914 54 914 61 L914 88 L430 88 Z" fill="#dcdcdc" stroke="#c4c4c4" stroke-width="1"/>
+    <text x="672" y="76" fill="#2d2d2d" font-size="13.5" font-weight="700" text-anchor="middle">Raspberry Pi Configuration</text>
+    <!-- Window Controls: v ^ x -->
+    <text x="854" y="76" fill="#555555" font-size="13" font-weight="700" text-anchor="middle">∨</text>
+    <text x="876" y="76" fill="#555555" font-size="13" font-weight="700" text-anchor="middle">∧</text>
+    <text x="898" y="76" fill="#555555" font-size="13" font-weight="700" text-anchor="middle">✕</text>
+
+    <!-- GTK Notebook Tabs: System | Display | Interfaces (Active) | Performance | Localisation -->
+    <rect x="444" y="100" width="456" height="378" rx="4" fill="#ffffff" stroke="#cccccc" stroke-width="1"/>
+    <rect x="444" y="100" width="456" height="34" fill="#e4e4e4" stroke="#cccccc" stroke-width="1"/>
+
+    <text x="484" y="122" fill="#555555" font-size="12.5" text-anchor="middle">System</text>
+    <line x1="524" y1="104" x2="524" y2="134" stroke="#cccccc" stroke-width="1"/>
+
+    <text x="564" y="122" fill="#555555" font-size="12.5" text-anchor="middle">Display</text>
+    <line x1="604" y1="104" x2="604" y2="134" stroke="#cccccc" stroke-width="1"/>
+
+    <!-- Active Tab: Interfaces -->
+    <rect x="604" y="98" width="96" height="37" fill="#ffffff" stroke="#cccccc" stroke-width="1"/>
+    <rect x="605" y="98" width="94" height="3.5" fill="#c51a4a"/>
+    <rect x="605" y="132" width="94" height="4" fill="#ffffff"/>
+    <text x="652" y="122" fill="#111111" font-size="12.5" font-weight="700" text-anchor="middle">Interfaces</text>
+
+    <text x="750" y="122" fill="#555555" font-size="12.5" text-anchor="middle">Performance</text>
+    <line x1="800" y1="104" x2="800" y2="134" stroke="#cccccc" stroke-width="1"/>
+    <text x="850" y="122" fill="#555555" font-size="12.5" text-anchor="middle">Localisation</text>
+
+    <!-- Interfaces Rows (Exact rc_gui.ui order) -->
+    <!-- Row 1: SSH (ON) -->
+    <text x="472" y="166" fill="#222222" font-size="13">SSH:</text>
+    <rect x="818" y="151" width="46" height="22" rx="11" fill="#c51a4a"/>
+    <circle cx="853" cy="162" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 2: VNC (ON) -->
+    <text x="472" y="204" fill="#222222" font-size="13">VNC:</text>
+    <rect x="818" y="189" width="46" height="22" rx="11" fill="#c51a4a"/>
+    <circle cx="853" cy="200" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 3: SPI (OFF) -->
+    <text x="472" y="242" fill="#222222" font-size="13">SPI:</text>
+    <rect x="818" y="227" width="46" height="22" rx="11" fill="#cccccc" stroke="#b8b8b8" stroke-width="1"/>
+    <circle cx="829" cy="238" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 4: I2C (OFF) -->
+    <text x="472" y="280" fill="#222222" font-size="13">I2C:</text>
+    <rect x="818" y="265" width="46" height="22" rx="11" fill="#cccccc" stroke="#b8b8b8" stroke-width="1"/>
+    <circle cx="829" cy="276" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 5: Serial Port (ON) -->
+    <text x="472" y="318" fill="#222222" font-size="13">Serial Port:</text>
+    <rect x="818" y="303" width="46" height="22" rx="11" fill="#c51a4a"/>
+    <circle cx="853" cy="314" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 6: Serial Console (OFF) -->
+    <text x="472" y="356" fill="#222222" font-size="13">Serial Console:</text>
+    <rect x="818" y="341" width="46" height="22" rx="11" fill="#cccccc" stroke="#b8b8b8" stroke-width="1"/>
+    <circle cx="829" cy="352" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 7: 1-Wire (HIGHLIGHTED & ENABLED ON!) -->
+    <rect x="458" y="374" width="426" height="38" rx="6" fill="#fff1f2" stroke="#e11d48" stroke-width="2.2"/>
+    <text x="472" y="398" fill="#9f1239" font-size="14" font-weight="800">1-Wire:</text>
+    <text x="536" y="398" fill="#be123c" font-size="11.5" font-weight="700">(WAJIB AKTIF / ON)</text>
+    <!-- Active Toggle Switch for 1-Wire -->
+    <rect x="818" y="382" width="46" height="22" rx="11" fill="#c51a4a"/>
+    <circle cx="853" cy="393" r="8.5" fill="#ffffff"/>
+
+    <!-- Row 8: Remote GPIO (OFF) -->
+    <text x="472" y="436" fill="#222222" font-size="13">Remote GPIO:</text>
+    <rect x="818" y="421" width="46" height="22" rx="11" fill="#cccccc" stroke="#b8b8b8" stroke-width="1"/>
+    <circle cx="829" cy="432" r="8.5" fill="#ffffff"/>
+
+    <!-- Bottom Dialog Buttons: Cancel & OK -->
+    <rect x="700" y="492" width="92" height="30" rx="4" fill="#e2e2e2" stroke="#bbbbbb" stroke-width="1"/>
+    <text x="746" y="512" fill="#333333" font-size="13" text-anchor="middle">Cancel</text>
+
+    <rect x="804" y="492" width="96" height="30" rx="4" fill="#c51a4a" stroke="#9f1239" stroke-width="1.2"/>
+    <text x="852" y="512" fill="#ffffff" font-size="13" font-weight="700" text-anchor="middle">OK</text>
+  </g>
+
+  <!-- Step 2 Callout (Interfaces Tab) -->
+  <circle cx="652" cy="36" r="13" fill="#f59e0b" stroke="#ffffff" stroke-width="2"/>
+  <text x="652" y="41" fill="#111827" font-size="12.5" font-weight="800" text-anchor="middle">2</text>
+  <line x1="652" y1="49" x2="652" y2="96" stroke="#f59e0b" stroke-width="2.2" stroke-dasharray="4,3"/>
+
+  <!-- Step 3 Callout (1-Wire Toggle ON) -->
+  <rect x="20" y="356" width="382" height="68" rx="7" fill="#111827" fill-opacity="0.92" stroke="#fb7185" stroke-width="2"/>
+  <circle cx="42" cy="390" r="14" fill="#e11d48" stroke="#ffffff" stroke-width="2"/>
+  <text x="42" y="395" fill="#ffffff" font-size="13" font-weight="800" text-anchor="middle">3</text>
+  <text x="66" y="384" fill="#ffe4e6" font-size="13" font-weight="800">WAJIB: Aktifkan Sakelar "1-Wire" (ON)</text>
+  <text x="66" y="404" fill="#e5e7eb" font-size="11.5">Geser toggle 1-Wire ke kanan hingga berwarna merah</text>
+  <line x1="402" y1="393" x2="456" y2="393" stroke="#fb7185" stroke-width="2.5"/>
+
+  <!-- Step 4 Callout (OK & Reboot) -->
+  <rect x="80" y="476" width="322" height="52" rx="7" fill="#111827" fill-opacity="0.90" stroke="#34d399" stroke-width="1.8"/>
+  <circle cx="102" cy="502" r="14" fill="#10b981" stroke="#ffffff" stroke-width="2"/>
+  <text x="102" y="507" fill="#ffffff" font-size="13" font-weight="800" text-anchor="middle">4</text>
+  <text x="126" y="498" fill="#d1fae5" font-size="12.5" font-weight="700">Klik "OK" lalu Reboot Raspberry Pi</text>
+  <text x="126" y="515" fill="#e5e7eb" font-size="11">Agar driver kernel 1-Wire aktif di sistem operasi</text>
+  <line x1="402" y1="507" x2="800" y2="507" stroke="#34d399" stroke-width="2" stroke-dasharray="5,3"/>
+</svg>
