@@ -104,6 +104,8 @@ DS18_SENSOR_ID = ""                                          # Kosongkan ("") ag
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
 AUTO_ENABLE_W1_OVERLAY = True                                # True = otomatis jalankan dtoverlay w1-gpio & modprobe w1-therm saat klik Run
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
+FAST_HOTPLUG_SCAN = True                                     # True = pangkas jeda pindah port dari 10-100 detik menjadi ~1 detik (instan)
+FAST_HOTPLUG_POLL_INTERVAL = 0.4                             # Jeda cek ulang cepat (detik) saat kabel sensor sedang dicabut/dipindah port
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
 
@@ -166,6 +168,8 @@ class AppConfig:
     gpio_pins: tuple[int, ...] = AVAILABLE_W1_GPIO_PINS
     auto_overlay: bool = True
     auto_pullup: bool = True
+    fast_hotplug: bool = True
+    hotplug_poll_interval: float = 0.4
     auto_install_mqtt: bool = True
     auto_fallback_http: bool = True
     sudo_password: str = ""
@@ -174,6 +178,18 @@ class AppConfig:
 
 class DS18SensorError(RuntimeError):
     """Exception ketika sensor DS18x20 tidak ditemukan atau gagal dibaca."""
+
+
+class DS18DisconnectedError(DS18SensorError):
+    """Exception ketika sensor baru saja dicabut/dipindah dari port lama (w1_slave kosong)."""
+
+    def __init__(self, sensor_id: str, message: str) -> None:
+        super().__init__(message)
+        self.sensor_id = sensor_id
+
+
+class DS18NoSensorFoundError(DS18SensorError):
+    """Exception ketika belum ada satu pun sensor DS18x20 yang tercolok di bus 1-Wire."""
 
 
 def _master_sort_key(master_path: str) -> tuple[int, str]:
@@ -559,6 +575,160 @@ def enable_idle_port_pullups(gpio_pins: list[int], sudo_password: str = "") -> O
     return None
 
 
+def _collect_hotplug_sysfs_targets(base_dir: str = W1_BASE_DIR) -> list[str]:
+    if not os.path.isdir(base_dir):
+        return []
+    targets: list[str] = []
+    pattern = os.path.join(base_dir, "w1_bus_master*")
+    for full_path in sorted(glob.glob(pattern), key=_master_sort_key):
+        master_dir = Path(full_path)
+        for attr_name in ("w1_master_remove", "w1_master_search"):
+            attr_file = master_dir / attr_name
+            if attr_file.is_file():
+                targets.append(str(attr_file))
+    return targets
+
+
+def prepare_fast_hotplug_sysfs(sudo_password: str = "", base_dir: str = W1_BASE_DIR) -> bool:
+    """
+    Menyesuaikan group ownership atribut `w1_master_search` & `w1_master_remove` (yang sudah
+    memiliki mode kernel 0664 / S_IWGRP) ke GID proses saat ini sekali saja saat startup,
+    sehingga pemindaian instan saat pindah colokan pin berjalan 0ms dari Python tanpa spawn sudo berulang.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    targets = _collect_hotplug_sysfs_targets(base_dir=base_dir)
+    if not targets:
+        return False
+    if all(os.access(path_str, os.W_OK) for path_str in targets):
+        return True
+    if not _can_run_privileged():
+        return False
+
+    current_gid = getattr(os, "getgid", lambda: -1)()
+    if current_gid < 0:
+        return False
+
+    helper_code = (
+        "import json, os, sys\n"
+        "gid = int(sys.argv[1])\n"
+        "for p in json.loads(sys.argv[2]):\n"
+        "    try:\n"
+        "        os.chown(p, -1, gid)\n"
+        "    except OSError:\n"
+        "        pass\n"
+    )
+    try:
+        proc = _run_privileged_cmd(
+            sys.executable,
+            ("-c", helper_code, str(current_gid), json.dumps(targets)),
+            sudo_password=sudo_password,
+            timeout=5.0,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def trigger_fast_w1_rescan(
+    stale_sensor_ids: Sequence[str] = (),
+    sudo_password: str = "",
+    base_dir: str = W1_BASE_DIR,
+) -> bool:
+    """
+    Memangkas jeda pindah port dari 10-100 detik menjadi ~1 detik:
+      1) Menulis `<sensor_id>` ke `w1_master_remove` pada port lama yang sudah dicabut agar kunci ID langsung lepas.
+      2) Menulis `-1` ke seluruh `w1_master_search` untuk memanggil `wake_up_process()` di kernel agar ke-17 port
+         memotong tidur 10 detiknya dan memindai serentak saat itu juga.
+    """
+    if not sys.platform.startswith("linux") or not os.path.isdir(base_dir):
+        return False
+
+    writes: list[tuple[str, str]] = []
+    seen_ops: set[tuple[str, str]] = set()
+    pattern = os.path.join(base_dir, "w1_bus_master*")
+    master_dirs = [Path(p) for p in sorted(glob.glob(pattern), key=_master_sort_key) if os.path.isdir(p)]
+
+    for sid in stale_sensor_ids:
+        clean_sid = sid.strip()
+        if not clean_sid:
+            continue
+        for master_dir in master_dirs:
+            slaves_file = master_dir / "w1_master_slaves"
+            remove_file = master_dir / "w1_master_remove"
+            if not remove_file.is_file() or not slaves_file.is_file():
+                continue
+            try:
+                listed = {line.strip() for line in slaves_file.read_text(encoding="utf-8").splitlines()}
+            except OSError:
+                listed = set()
+            if clean_sid in listed:
+                op = (str(remove_file), f"{clean_sid}\n")
+                if op not in seen_ops:
+                    seen_ops.add(op)
+                    writes.append(op)
+
+        slave_path = Path(base_dir) / clean_sid
+        if slave_path.exists():
+            try:
+                owner_master = slave_path.resolve().parent
+                remove_file = owner_master / "w1_master_remove"
+                if remove_file.is_file():
+                    op = (str(remove_file), f"{clean_sid}\n")
+                    if op not in seen_ops:
+                        seen_ops.add(op)
+                        writes.append(op)
+            except OSError:
+                pass
+
+    for master_dir in master_dirs:
+        search_file = master_dir / "w1_master_search"
+        if search_file.is_file():
+            op = (str(search_file), "-1\n")
+            if op not in seen_ops:
+                seen_ops.add(op)
+                writes.append(op)
+
+    if not writes:
+        return False
+
+    pending_priv_writes: list[tuple[str, str]] = []
+    for path_str, payload in writes:
+        try:
+            Path(path_str).write_text(payload, encoding="utf-8")
+        except OSError:
+            pending_priv_writes.append((path_str, payload))
+
+    if not pending_priv_writes:
+        return True
+
+    if not _can_run_privileged():
+        return False
+
+    current_gid = getattr(os, "getgid", lambda: -1)()
+    helper_code = (
+        "import json, os, pathlib, sys\n"
+        "gid = int(sys.argv[1])\n"
+        "for p, val in json.loads(sys.argv[2]):\n"
+        "    try:\n"
+        "        if gid >= 0:\n"
+        "            os.chown(p, -1, gid)\n"
+        "        pathlib.Path(p).write_text(val, encoding='utf-8')\n"
+        "    except OSError:\n"
+        "        pass\n"
+    )
+    try:
+        proc = _run_privileged_cmd(
+            sys.executable,
+            ("-c", helper_code, str(current_gid), json.dumps(pending_priv_writes)),
+            sudo_password=sudo_password,
+            timeout=4.0,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def discover_ds18_sensors(base_dir: str = W1_BASE_DIR) -> list[str]:
     """Mencari seluruh ID sensor keluarga DS18 yang terdaftar di bus 1-Wire Linux."""
     if not os.path.isdir(base_dir):
@@ -610,40 +780,44 @@ def _read_single_slave_temp_c(
 ) -> float:
     slave_file = Path(base_dir) / target_id / "w1_slave"
     if not slave_file.is_file():
-        raise DS18SensorError(f"File sensor '{slave_file}' tidak ditemukan.")
+        raise DS18DisconnectedError(target_id, f"File sensor '{slave_file}' tidak ditemukan (sensor dicabut/pindah port).")
 
     last_err: Optional[Exception] = None
+    empty_count = 0
     for attempt in range(1, retries + 1):
         try:
             raw_text = slave_file.read_text(encoding="utf-8")
+            if not raw_text.strip():
+                empty_count += 1
+                if empty_count >= 2 or retries <= 1:
+                    raise DS18DisconnectedError(
+                        target_id,
+                        f"Sensor {target_id} tidak merespons di port lama (w1_slave kosong).",
+                    )
+                time.sleep(0.06)
+                continue
             return parse_w1_slave_content(raw_text)
+        except DS18DisconnectedError:
+            raise
+        except FileNotFoundError as exc:
+            raise DS18DisconnectedError(
+                target_id,
+                f"Sensor {target_id} baru saja dilepas dari port lama.",
+            ) from exc
         except (OSError, ValueError, DS18SensorError) as exc:
             last_err = exc
             if attempt < retries:
-                time.sleep(0.35)
+                time.sleep(0.25)
 
     raise DS18SensorError(f"Gagal membaca sensor {target_id} setelah {retries} percobaan: {last_err}")
 
 
-def read_all_ds18_temperatures(
-    sensor_id: Optional[str] = None,
-    gpio_pin: int = 0,
-    base_dir: str = W1_BASE_DIR,
-    retries: int = 3,
-) -> list[SensorReading]:
-    """
-    Membaca suhu (°C) dari seluruh sensor DS18x20 yang tercolok di port 1-Wire mana pun
-    (atau difilter berdasarkan `gpio_pin` > 0 dan/atau `sensor_id` spesifik).
-    """
-    if not os.path.isdir(base_dir):
-        pin_hint = gpio_pin if gpio_pin > 0 else 17
-        raise DS18SensorError(
-            f"Direktori 1-Wire '{base_dir}' tidak ditemukan.\n"
-            f"Pastikan overlay 1-Wire sudah diaktifkan di config.txt (atau jalankan sementara: "
-            f"sudo dtoverlay w1-gpio gpiopin={pin_hint} && sudo modprobe w1-therm)."
-        )
-
-    masters = discover_w1_masters(base_dir=base_dir)
+def _collect_sensor_candidates(
+    masters: list[W1MasterBus],
+    sensor_id: Optional[str],
+    gpio_pin: int,
+    base_dir: str,
+) -> list[tuple[str, Optional[int]]]:
     sensor_to_pin: dict[str, Optional[int]] = {}
     for master in masters:
         for sid in master.sensor_ids:
@@ -657,28 +831,89 @@ def read_all_ds18_temperatures(
                 f"Sensor {sensor_id} terdeteksi di GPIO {sensor_to_pin[sensor_id]}, "
                 f"bukan di GPIO {gpio_pin} yang dikunci."
             )
-        candidates: list[tuple[str, Optional[int]]] = [
-            (sensor_id, sensor_to_pin.get(sensor_id, gpio_pin if gpio_pin > 0 else None))
-        ]
-    else:
-        candidates = []
-        seen: set[str] = set()
-        has_mapped_pins = bool(active_pins)
+        if not (Path(base_dir) / sensor_id).is_dir():
+            return []
+        return [(sensor_id, sensor_to_pin.get(sensor_id, gpio_pin if gpio_pin > 0 else None))]
 
-        for master in masters:
-            if gpio_pin > 0 and has_mapped_pins and master.gpio_pin != gpio_pin:
-                continue
-            for sid in master.sensor_ids:
-                if sid not in seen:
-                    seen.add(sid)
-                    candidates.append((sid, master.gpio_pin))
+    candidates: list[tuple[str, Optional[int]]] = []
+    seen: set[str] = set()
+    has_mapped_pins = bool(active_pins)
 
-        if not (gpio_pin > 0 and has_mapped_pins):
-            for sid in discover_ds18_sensors(base_dir=base_dir):
-                if sid not in seen:
-                    seen.add(sid)
-                    fallback_pin = sensor_to_pin.get(sid, gpio_pin if gpio_pin > 0 else None)
-                    candidates.append((sid, fallback_pin))
+    for master in masters:
+        if gpio_pin > 0 and has_mapped_pins and master.gpio_pin != gpio_pin:
+            continue
+        for sid in master.sensor_ids:
+            if sid not in seen:
+                seen.add(sid)
+                candidates.append((sid, master.gpio_pin))
+
+    if not (gpio_pin > 0 and has_mapped_pins):
+        for sid in discover_ds18_sensors(base_dir=base_dir):
+            if sid not in seen:
+                seen.add(sid)
+                fallback_pin = sensor_to_pin.get(sid, gpio_pin if gpio_pin > 0 else None)
+                candidates.append((sid, fallback_pin))
+
+    return candidates
+
+
+def _wait_for_reattached_sensors(
+    base_dir: str = W1_BASE_DIR,
+    timeout_sec: float = 0.65,
+    poll_step: float = 0.05,
+) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        sensors = discover_ds18_sensors(base_dir=base_dir)
+        if any((Path(base_dir) / sid / "w1_slave").is_file() for sid in sensors):
+            return True
+        time.sleep(poll_step)
+    sensors = discover_ds18_sensors(base_dir=base_dir)
+    return any((Path(base_dir) / sid / "w1_slave").is_file() for sid in sensors)
+
+
+def read_all_ds18_temperatures(
+    sensor_id: Optional[str] = None,
+    gpio_pin: int = 0,
+    base_dir: str = W1_BASE_DIR,
+    retries: int = 3,
+    fast_hotplug: bool = True,
+    sudo_password: str = "",
+) -> list[SensorReading]:
+    """
+    Membaca suhu (°C) dari seluruh sensor DS18x20 yang tercolok di port 1-Wire mana pun.
+    Jika `fast_hotplug=True` dan sensor baru saja dipindah antar port GPIO, otomatis melepas
+    kunci ID dari port lama (`w1_master_remove`) dan membangunkan scan semua port (`w1_master_search`)
+    sehingga langsung terbaca di port baru dalam ~1 detik tanpa menunggu TTL 100 detik kernel.
+    """
+    if not os.path.isdir(base_dir):
+        pin_hint = gpio_pin if gpio_pin > 0 else 17
+        raise DS18SensorError(
+            f"Direktori 1-Wire '{base_dir}' tidak ditemukan.\n"
+            f"Pastikan overlay 1-Wire sudah diaktifkan di config.txt (atau jalankan sementara: "
+            f"sudo dtoverlay w1-gpio gpiopin={pin_hint} && sudo modprobe w1-therm)."
+        )
+
+    masters = discover_w1_masters(base_dir=base_dir)
+    active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+    candidates = _collect_sensor_candidates(
+        masters=masters,
+        sensor_id=sensor_id,
+        gpio_pin=gpio_pin,
+        base_dir=base_dir,
+    )
+
+    if not candidates and fast_hotplug:
+        if trigger_fast_w1_rescan(sudo_password=sudo_password, base_dir=base_dir):
+            if _wait_for_reattached_sensors(base_dir=base_dir, timeout_sec=0.55):
+                masters = discover_w1_masters(base_dir=base_dir)
+                active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+                candidates = _collect_sensor_candidates(
+                    masters=masters,
+                    sensor_id=sensor_id,
+                    gpio_pin=gpio_pin,
+                    base_dir=base_dir,
+                )
 
     if not candidates:
         ports_desc = (
@@ -690,7 +925,7 @@ def read_all_ds18_temperatures(
                 else f"bus '{base_dir}'"
             )
         )
-        raise DS18SensorError(
+        raise DS18NoSensorFoundError(
             f"Belum ada sensor DS18x20 yang terdeteksi pada {ports_desc}.\n"
             f"Tinggal colok sensor DS18B20 ke salah satu port GPIO aktif dan pastikan:\n"
             f"  - VDD ke 3.3V (Pin 1/17), GND ke GND, DATA ke salah satu port GPIO 1-Wire aktif\n"
@@ -698,6 +933,7 @@ def read_all_ds18_temperatures(
         )
 
     readings: list[SensorReading] = []
+    stale_ids: list[str] = []
     errors: list[str] = []
     for sid, detected_pin in candidates:
         try:
@@ -709,14 +945,36 @@ def read_all_ds18_temperatures(
                     gpio_pin=detected_pin,
                 )
             )
+        except DS18DisconnectedError as exc:
+            stale_ids.append(exc.sensor_id)
+            errors.append(str(exc))
         except DS18SensorError as exc:
             errors.append(str(exc))
 
+    if stale_ids and fast_hotplug:
+        if trigger_fast_w1_rescan(
+            stale_sensor_ids=stale_ids,
+            sudo_password=sudo_password,
+            base_dir=base_dir,
+        ):
+            _wait_for_reattached_sensors(base_dir=base_dir, timeout_sec=0.65)
+            if not readings:
+                return read_all_ds18_temperatures(
+                    sensor_id=sensor_id,
+                    gpio_pin=gpio_pin,
+                    base_dir=base_dir,
+                    retries=retries,
+                    fast_hotplug=False,
+                    sudo_password=sudo_password,
+                )
+
     if not readings:
+        if stale_ids and len(stale_ids) == len(errors):
+            raise DS18DisconnectedError(stale_ids[0], "\n".join(errors))
         raise DS18SensorError("\n".join(errors))
 
     for err_msg in errors:
-        logger.warning("Sebagian sensor gagal dibaca: %s", err_msg)
+        logger.warning("Sebagian sensor tidak merespons (sudah dilepas dari bus lama): %s", err_msg)
 
     return readings
 
@@ -1200,6 +1458,11 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         help="Nonaktifkan pengaktifan internal pull-up (~50k) otomatis pada port 1-Wire yang kosong",
     )
     parser.add_argument(
+        "--no-fast-hotplug",
+        action="store_true",
+        help="Nonaktifkan percepatan deteksi pindah port instan (w1_master_remove & w1_master_search)",
+    )
+    parser.add_argument(
         "--no-auto-install",
         action="store_true",
         help="Nonaktifkan auto-install paket paho-mqtt saat belum terpasang",
@@ -1285,6 +1548,8 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         gpio_pins=resolved_gpio_pins,
         auto_overlay=AUTO_ENABLE_W1_OVERLAY and not args.no_auto_overlay,
         auto_pullup=AUTO_PULL_UP_IDLE_PORTS and not args.no_auto_pullup,
+        fast_hotplug=FAST_HOTPLUG_SCAN and not args.no_fast_hotplug,
+        hotplug_poll_interval=max(0.2, float(FAST_HOTPLUG_POLL_INTERVAL)),
         auto_install_mqtt=AUTO_INSTALL_PAHO_MQTT and not args.no_auto_install,
         auto_fallback_http=AUTO_FALLBACK_HTTP and not args.no_http_fallback,
         sudo_password=args.sudo_password,
@@ -1385,14 +1650,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",
                         pullup_cmd,
                     )
+            if config.fast_hotplug:
+                if prepare_fast_hotplug_sysfs(sudo_password=config.sudo_password):
+                    logger.info("Mode deteksi pindah port instan (~1 detik) aktif pada semua bus 1-Wire.")
 
-        if newly_activated and not discover_ds18_sensors():
+        if config.fast_hotplug and not discover_ds18_sensors():
+            trigger_fast_w1_rescan(sudo_password=config.sudo_password)
+            _wait_for_reattached_sensors(timeout_sec=0.6)
+        elif newly_activated and not discover_ds18_sensors():
             logger.info("Menunggu inisialisasi bus 1-Wire pada port yang baru diaktifkan...")
-            scan_deadline = time.monotonic() + 1.8
-            while _RUNNING and time.monotonic() < scan_deadline:
-                if discover_ds18_sensors():
-                    break
-                time.sleep(0.2)
+            _wait_for_reattached_sensors(timeout_sec=1.5)
 
         sensors = discover_ds18_sensors()
         if sensors:
@@ -1412,10 +1679,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     sim_temp = 27.5
     exit_code = 0
+    waiting_for_hotplug = False
 
     try:
         while _RUNNING:
             cycle_start = time.monotonic()
+            next_interval = config.interval
             try:
                 if config.simulate:
                     sim_temp = round(max(18.0, min(42.0, sim_temp + random.uniform(-0.35, 0.35))), 2)
@@ -1426,8 +1695,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                     readings = read_all_ds18_temperatures(
                         sensor_id=config.sensor_id,
                         gpio_pin=config.gpio_pin,
+                        fast_hotplug=config.fast_hotplug,
+                        sudo_password=config.sudo_password,
                     )
 
+                waiting_for_hotplug = False
                 telemetry = build_telemetry_payload(readings, fallback_pin=config.gpio_pin)
                 publisher.publish(telemetry)
 
@@ -1441,6 +1713,19 @@ def main(argv: Optional[list[str]] = None) -> int:
                     ", ".join(summary_parts),
                     "Shell Thonny (Dry-Run)" if config.dry_run else f"ThingsBoard ({config.host})",
                 )
+            except (DS18NoSensorFoundError, DS18DisconnectedError) as exc:
+                if config.once:
+                    logger.error("Kesalahan baca sensor DS18x20:\n%s", exc)
+                    exit_code = 1
+                    break
+                if not waiting_for_hotplug:
+                    logger.info(
+                        "Sensor dilepas / sedang pindah port — memindai semua port aktif secara instan setiap %.1fs...",
+                        config.hotplug_poll_interval if config.fast_hotplug else config.interval,
+                    )
+                    waiting_for_hotplug = True
+                if config.fast_hotplug:
+                    next_interval = config.hotplug_poll_interval
             except DS18SensorError as exc:
                 logger.error("Kesalahan baca sensor DS18x20:\n%s", exc)
                 if config.once:
@@ -1456,10 +1741,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 break
 
             elapsed = time.monotonic() - cycle_start
-            sleep_remaining = max(0.0, config.interval - elapsed)
+            sleep_remaining = max(0.0, next_interval - elapsed)
             end_sleep = time.monotonic() + sleep_remaining
             while _RUNNING and time.monotonic() < end_sleep:
-                time.sleep(min(0.25, end_sleep - time.monotonic()))
+                time.sleep(min(0.2, end_sleep - time.monotonic()))
     except KeyboardInterrupt:
         logger.info("Dihentikan oleh pengguna (Stop / Ctrl+C).")
     finally:

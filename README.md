@@ -357,7 +357,9 @@ sudo modprobe w1-therm
 2. **Penanganan Port Kosong (Anti-*Ghost Device* `00-xxxx` & Hemat CPU):**
    Overlay standar `w1-gpio` kernel mematikan pull-up internal SoC (`brcm,pull = <0>`). Port aktif yang dibiarkan kosong (*floating*) dapat terbaca sebagai sinyal `LOW` palsu dan memunculkan *ghost device* `00-xxxxxxxxxxxx`.
    - Script `ds18b20_thingsboard.py` (`AUTO_PULL_UP_IDLE_PORTS = True`) **secara otomatis** menyalakan *internal pull-up* (`~50 kΩ`) pada semua port 1-Wire aktif melalui `pinctrl` (Bookworm) atau `raspi-gpio` (Bullseye) saat dijalankan, sehingga port yang belum dicolok tetap stabil `HIGH` tanpa *ghost device* dan beban CPU tetap sangat ringan.
-   - Jika ingin menonaktifkan salah satu port karena hendak dipakai perangkat lain (mis. relay/LED/PWM), hapus/komentari baris `dtoverlay=w1-gpio,gpiopin=<nomor>` terkait di `config.txt`.
+   - Jika ingin menonaktifkan salah satu port karena hendak dipakai perangkat lain (mis. relay/LED/PWM), hapus/komentari baris `dtoverlay=w1-gpio,gpiopin=<nomor>` terkait di `config.txt` (dan hapus dari list `W1_GPIO_PINS`).
+3. **Deteksi Pindah Port Instan (`~1 Detik` — Tanpa Menunggu TTL 100 Detik Kernel):**
+   Secara default kernel Linux 1-Wire memindai bus tiap `10 detik` dan menahan ID sensor di port lama selama `10 × 10s = 100 detik`. Dengan `FAST_HOTPLUG_SCAN = True`, script otomatis melepas kunci ID dari port lama (`w1_master_remove`) dan membangunkan seluruh port (`w1_master_search`) seketika saat sensor dicabut/dipindah, sehingga suhu di port baru langsung terbaca dalam **`~1–1.5 detik`**.
 
 ### Verifikasi Pin 1-Wire dan Sensor Terbaca di Linux
 
@@ -553,6 +555,8 @@ DS18_SENSOR_ID = ""                                          # Kosongkan ("") ag
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
 AUTO_ENABLE_W1_OVERLAY = True                                # True = otomatis jalankan dtoverlay w1-gpio & modprobe w1-therm saat klik Run
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
+FAST_HOTPLUG_SCAN = True                                     # True = pangkas jeda pindah port dari 10-100 detik menjadi ~1 detik (instan)
+FAST_HOTPLUG_POLL_INTERVAL = 0.4                             # Jeda cek ulang cepat (detik) saat kabel sensor sedang dicabut/dipindah port
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
 
