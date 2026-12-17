@@ -72,7 +72,7 @@ Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS
   - [1. Instal Paket paho-mqtt untuk Thonny](#1-instal-paket-paho-mqtt-untuk-thonny)
   - [2. Edit Variabel ThingsBoard Langsung di Atas Kode](#2-edit-variabel-thingsboard-langsung-di-atas-kode)
   - [3. Keterangan Jika Menggunakan Server ThingsBoard Berbeda](#3-keterangan-jika-menggunakan-server-thingsboard-berbeda)
-  - [4. Klik Run di Thonny dan Mode Belajar](#4-klik-run-di-thonny-dan-mode-belajar)
+  - [4. Klik Run di Thonny](#4-klik-run-di-thonny)
   - [Opsional: Menjalankan Lewat Terminal atau Otomatis Saat Boot](#opsional-menjalankan-lewat-terminal-atau-otomatis-saat-boot)
 - [Troubleshooting Masalah Umum](#troubleshooting-masalah-umum)
 - [Struktur Direktori Proyek](#struktur-direktori-proyek)
@@ -85,8 +85,8 @@ Fitur utama script [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py):
 
 1. **Bebas dari GPIO 4**: Dirancang untuk bekerja dengan bus **1-Wire pada GPIO kustom** seperti **GPIO 17 (Pin Fisik 11)** sehingga GPIO 4 tetap kosong untuk kebutuhan HAT/perangkat lain.
 2. **Pembacaan Kernel `sysfs` Murni & Validasi CRC**: Membaca langsung dari `/sys/bus/w1/devices/28-*/w1_slave`, memvalidasi checksum CRC (`YES`), serta menyaring nilai anomali reset sensor (`85.0°C` dan `-127.0°C`) dengan mekanisme *auto-retry*.
-3. **Dual-Protocol ThingsBoard**: Mendukung pengiriman telemetri melalui **MQTT** (`paho-mqtt` v1 & v2, *auto-reconnect*) maupun **HTTP REST API** (menggunakan *standard library* Python tanpa paket tambahan).
-4. **Mode Uji Lengkap**: Mendukung `--dry-run` (tes baca sensor lokal tanpa ThingsBoard) dan `--simulate` (tes kirim data ke ThingsBoard sebelum sensor fisik terpasang).
+3. **Dual-Protocol ThingsBoard & Auto-Install**: Mendukung pengiriman telemetri melalui **MQTT** (`paho-mqtt` terinstal otomatis tanpa `sudo`) maupun fallback **HTTP REST API** (*standard library* Python).
+4. **Hot-Plug Multi-Port Instan (`~1 Detik`)**: Mendukung seluruh 17 port GPIO bebas sekaligus dengan pelepasan kunci port lama & pemindaian ulang instan saat pindah colokan.
 
 ---
 
@@ -549,10 +549,6 @@ FAST_HOTPLUG_SCAN = True                                     # True = pangkas je
 FAST_HOTPLUG_POLL_INTERVAL = 0.4                             # Jeda cek ulang cepat (detik) saat kabel sensor sedang dicabut/dipindah port
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
-
-# Mode Belajar / Uji Coba di Thonny
-SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa sensor fisik
-DRY_RUN_MODE = False                                         # True = tes baca sensor di Shell Thonny tanpa ThingsBoard
 ```
 
 > [!CAUTION]
@@ -573,23 +569,18 @@ Secara default, kode menggunakan **ThingsBoard Cloud Region Europe (EU)**. Jika 
 > **Pastikan Server Sesuai Lokasi Akun Anda!**
 > Device dan Access Token yang dibuat di **ThingsBoard EU (`eu.thingsboard.cloud`)** tidak terdaftar di server **US (`thingsboard.cloud`)** maupun **Demo (`demo.thingsboard.io`)**, begitu pula sebaliknya. Jika salah server, akan muncul pesan gagal autentikasi MQTT (`reason_code=4` atau `5` / *Not authorized*).
 
-### 4. Klik Run di Thonny dan Mode Belajar
+### 4. Klik Run di Thonny
 
 1. Simpan file di Thonny (`Ctrl + S`).
 2. Klik tombol hijau **Run (`▶`)** di toolbar atas Thonny (atau tekan tombol **`F5`**).
 3. Lihat panel **Shell** di bagian bawah Thonny — pembacaan suhu akan tampil setiap `5` detik:
    ```text
-   2026-12-15 21:15:00 [INFO] Memulai pembaca DS18x20 | GPIO BCM=17 (Non-GPIO 4) | Protokol=MQTT | Interval=5.0s
-   2026-12-15 21:15:00 [INFO] Sensor DS18x20 terdeteksi di bus 1-Wire: 28-01204f8a9b1c
-   2026-12-15 21:15:01 [INFO] Terhubung ke ThingsBoard MQTT (mqtt.eu.thingsboard.cloud:1883)
-   2026-12-15 21:15:01 [INFO] Sensor=28-01204f8a9b1c | GPIO=17 | Suhu=28.38 °C (83.08 °F) -> ThingsBoard (mqtt.eu.thingsboard.cloud)
+   2026-12-17 11:20:00 [INFO] Memulai pembaca DS18x20 | Mode Pin=AUTO-ALL-PORTS (Tinggal Colok) | Protokol=MQTT | Interval=5.0s
+   2026-12-17 11:20:00 [INFO] Sensor DS18x20 terdeteksi saat ini: 28-01204f8a9b1c
+   2026-12-17 11:20:01 [INFO] Terhubung ke ThingsBoard MQTT (mqtt.eu.thingsboard.cloud:1883)
+   2026-12-17 11:20:01 [INFO] Terbaca 1 sensor [28-01204f8a9b1c@GPIO17=28.38°C] -> ThingsBoard (mqtt.eu.thingsboard.cloud)
    ```
 4. Untuk menghentikan program, klik tombol merah **Stop (`■`)** di Thonny atau tekan `Ctrl + C` di panel Shell.
-
-> [!TIP]
-> **Tips Belajar Bertahap di Thonny:**
-> - **Ingin mengetes rangkaian sensor DS18B20 dulu sebelum membuat akun ThingsBoard?** Ubah `DRY_RUN_MODE = True` di atas kode lalu klik **Run (`▶`)**. Suhu akan tampil di Shell Thonny tanpa terhubung ke internet.
-> - **Ingin mengetes dashboard ThingsBoard dulu sebelum merangkai sensor fisik?** Ubah `SIMULATE_MODE = True` di atas kode (dengan `THINGSBOARD_TOKEN` sudah terisi) lalu klik **Run (`▶`)**.
 
 ### Opsional: Menjalankan Lewat Terminal atau Otomatis Saat Boot
 

@@ -42,7 +42,6 @@ import importlib
 import json
 import logging
 import os
-import random
 import shutil
 import signal
 import ssl
@@ -108,10 +107,6 @@ FAST_HOTPLUG_SCAN = True                                     # True = pangkas je
 FAST_HOTPLUG_POLL_INTERVAL = 0.4                             # Jeda cek ulang cepat (detik) saat kabel sensor sedang dicabut/dipindah port
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
-
-# Mode Belajar / Uji Coba di Thonny (ubah ke True jika ingin mengetes bertahap)
-SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa perlu sensor fisik
-DRY_RUN_MODE = False                                         # True = tes baca sensor di Shell Thonny tanpa kirim ke ThingsBoard
 # ==============================================================================
 
 W1_BASE_DIR = "/sys/bus/w1/devices"
@@ -119,7 +114,6 @@ W1_PLATFORM_DRIVER_DIR = "/sys/bus/platform/drivers/w1-gpio"
 # Prefix family code Dallas 1-Wire untuk keluarga sensor suhu DS18:
 # 28 = DS18B20, 10 = DS18S20 / DS1820, 22 = DS1822, 3b = DS1825, 42 = DS28EA00
 DS18_FAMILY_PREFIXES = ("28-", "10-", "22-", "3b-", "42-")
-PLACEHOLDER_TOKEN = "GANTI_DENGAN_ACCESS_TOKEN_DEVICE_ANDA"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -162,8 +156,6 @@ class AppConfig:
     gpio_pin: int  # 0 = auto-scan semua port aktif, >0 = filter port BCM tertentu
     sensor_id: Optional[str]
     interval: float
-    simulate: bool
-    dry_run: bool
     once: bool
     gpio_pins: tuple[int, ...] = AVAILABLE_W1_GPIO_PINS
     auto_overlay: bool = True
@@ -1141,15 +1133,10 @@ class ThingsBoardPublisher:
         self._connected = False
 
     def connect(self) -> None:
-        if self.config.dry_run:
-            logger.info("Mode --dry-run aktif: data hanya ditampilkan di terminal.")
-            return
-
-        if not self.config.token or self.config.token == PLACEHOLDER_TOKEN:
+        if not self.config.token or self.config.token == "GANTI_DENGAN_ACCESS_TOKEN_DEVICE_ANDA":
             raise ValueError(
                 "THINGSBOARD_TOKEN belum diisi! Ganti nilai THINGSBOARD_TOKEN di bagian paling atas "
-                "kode ds18b20_thingsboard.py dengan Access Token Device ThingsBoard Anda "
-                "(atau ubah DRY_RUN_MODE = True untuk uji baca sensor saja di Thonny)."
+                "kode ds18b20_thingsboard.py dengan Access Token Device ThingsBoard Anda."
             )
 
         if self.config.protocol == "mqtt":
@@ -1272,10 +1259,6 @@ class ThingsBoardPublisher:
 
     def publish(self, payload: dict[str, Any]) -> None:
         json_body = json.dumps(payload)
-        if self.config.dry_run:
-            logger.info("[DRY-RUN] Telemetry JSON: %s", json_body)
-            return
-
         if self.config.protocol == "mqtt":
             if self._mqtt_client is None:
                 raise RuntimeError("MQTT client belum diinisialisasi.")
@@ -1484,18 +1467,6 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         help=f"Interval pembacaan suhu dalam detik (default: {READ_INTERVAL})",
     )
     parser.add_argument(
-        "--simulate",
-        action="store_true",
-        default=SIMULATE_MODE,
-        help="Simulasikan pembacaan suhu DS18B20 tanpa sensor fisik",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=DRY_RUN_MODE,
-        help="Baca sensor dan tampilkan di Shell/terminal tanpa mengirim ke ThingsBoard",
-    )
-    parser.add_argument(
         "--once",
         action="store_true",
         help="Baca & kirim satu kali saja lalu keluar",
@@ -1542,8 +1513,6 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         gpio_pin=args.gpio_pin,
         sensor_id=args.sensor_id,
         interval=max(1.0, args.interval),
-        simulate=args.simulate,
-        dry_run=args.dry_run,
         once=args.once,
         gpio_pins=resolved_gpio_pins,
         auto_overlay=AUTO_ENABLE_W1_OVERLAY and not args.no_auto_overlay,
@@ -1593,58 +1562,57 @@ def main(argv: Optional[list[str]] = None) -> int:
     logger.info(
         "Memulai pembaca DS18x20 | Mode Pin=%s | Protokol=%s | Interval=%.1fs",
         pin_mode_label,
-        "DRY-RUN" if config.dry_run else config.protocol.upper(),
+        config.protocol.upper(),
         config.interval,
     )
 
-    if not config.simulate:
-        if config.auto_overlay:
-            target_overlay_pins = (
-                (config.gpio_pin,) if config.gpio_pin > 0 else config.gpio_pins
-            )
-            newly_activated = ensure_w1_kernel_overlays(
-                target_pins=target_overlay_pins,
+    if config.auto_overlay:
+        target_overlay_pins = (
+            (config.gpio_pin,) if config.gpio_pin > 0 else config.gpio_pins
+        )
+        newly_activated = ensure_w1_kernel_overlays(
+            target_pins=target_overlay_pins,
+            sudo_password=config.sudo_password,
+        )
+    else:
+        newly_activated = []
+
+    masters = discover_w1_masters()
+    active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+    if not active_pins:
+        active_pins = discover_platform_w1_pins()
+    if active_pins:
+        logger.info(
+            "Port GPIO 1-Wire aktif di kernel (%d port, siap tinggal colok): %s",
+            len(active_pins),
+            ", ".join(f"GPIO {p}" for p in active_pins),
+        )
+        if config.auto_pullup:
+            pullup_cmd = enable_idle_port_pullups(
+                active_pins,
                 sudo_password=config.sudo_password,
             )
-        else:
-            newly_activated = []
-
-        masters = discover_w1_masters()
-        active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
-        if not active_pins:
-            active_pins = discover_platform_w1_pins()
-        if active_pins:
-            logger.info(
-                "Port GPIO 1-Wire aktif di kernel (%d port, siap tinggal colok): %s",
-                len(active_pins),
-                ", ".join(f"GPIO {p}" for p in active_pins),
-            )
-            if config.auto_pullup:
-                pullup_cmd = enable_idle_port_pullups(
-                    active_pins,
-                    sudo_password=config.sudo_password,
+            if pullup_cmd:
+                logger.info(
+                    "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",
+                    pullup_cmd,
                 )
-                if pullup_cmd:
-                    logger.info(
-                        "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",
-                        pullup_cmd,
-                    )
-            if config.fast_hotplug:
-                if prepare_fast_hotplug_sysfs(sudo_password=config.sudo_password):
-                    logger.info("Mode deteksi pindah port instan (~1 detik) aktif pada semua bus 1-Wire.")
+        if config.fast_hotplug:
+            if prepare_fast_hotplug_sysfs(sudo_password=config.sudo_password):
+                logger.info("Mode deteksi pindah port instan (~1 detik) aktif pada semua bus 1-Wire.")
 
-        if config.fast_hotplug and not discover_ds18_sensors():
-            trigger_fast_w1_rescan(sudo_password=config.sudo_password)
-            _wait_for_reattached_sensors(timeout_sec=0.6)
-        elif newly_activated and not discover_ds18_sensors():
-            logger.info("Menunggu inisialisasi bus 1-Wire pada port yang baru diaktifkan...")
-            _wait_for_reattached_sensors(timeout_sec=1.5)
+    if config.fast_hotplug and not discover_ds18_sensors():
+        trigger_fast_w1_rescan(sudo_password=config.sudo_password)
+        _wait_for_reattached_sensors(timeout_sec=0.6)
+    elif newly_activated and not discover_ds18_sensors():
+        logger.info("Menunggu inisialisasi bus 1-Wire pada port yang baru diaktifkan...")
+        _wait_for_reattached_sensors(timeout_sec=1.5)
 
-        sensors = discover_ds18_sensors()
-        if sensors:
-            logger.info("Sensor DS18x20 terdeteksi saat ini: %s", ", ".join(sensors))
-        else:
-            logger.info("Belum ada sensor tercolok. Silakan colok sensor DS18B20 ke port GPIO aktif mana saja...")
+    sensors = discover_ds18_sensors()
+    if sensors:
+        logger.info("Sensor DS18x20 terdeteksi saat ini: %s", ", ".join(sensors))
+    else:
+        logger.info("Belum ada sensor tercolok. Silakan colok sensor DS18B20 ke port GPIO aktif mana saja...")
 
     publisher = ThingsBoardPublisher(config)
     try:
@@ -1656,7 +1624,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         logger.error("Gagal menginisialisasi koneksi ThingsBoard: %s", exc)
         return 1
 
-    sim_temp = 27.5
     exit_code = 0
     waiting_for_hotplug = False
 
@@ -1665,18 +1632,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             cycle_start = time.monotonic()
             next_interval = config.interval
             try:
-                if config.simulate:
-                    sim_temp = round(max(18.0, min(42.0, sim_temp + random.uniform(-0.35, 0.35))), 2)
-                    sim_pin = config.gpio_pin if config.gpio_pin > 0 else 17
-                    sim_id = config.sensor_id or f"28-sim0000{sim_pin:02d}b20"
-                    readings = [SensorReading(sensor_id=sim_id, temperature_c=sim_temp, gpio_pin=sim_pin)]
-                else:
-                    readings = read_all_ds18_temperatures(
-                        sensor_id=config.sensor_id,
-                        gpio_pin=config.gpio_pin,
-                        fast_hotplug=config.fast_hotplug,
-                        sudo_password=config.sudo_password,
-                    )
+                readings = read_all_ds18_temperatures(
+                    sensor_id=config.sensor_id,
+                    gpio_pin=config.gpio_pin,
+                    fast_hotplug=config.fast_hotplug,
+                    sudo_password=config.sudo_password,
+                )
 
                 waiting_for_hotplug = False
                 telemetry = build_telemetry_payload(readings, fallback_pin=config.gpio_pin)
@@ -1687,10 +1648,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                     for r in readings
                 ]
                 logger.info(
-                    "Terbaca %d sensor [%s] -> %s",
+                    "Terbaca %d sensor [%s] -> ThingsBoard (%s)",
                     len(readings),
                     ", ".join(summary_parts),
-                    "Shell Thonny (Dry-Run)" if config.dry_run else f"ThingsBoard ({config.host})",
+                    config.host,
                 )
             except (DS18NoSensorFoundError, DS18DisconnectedError) as exc:
                 if config.once:
