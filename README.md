@@ -1,27 +1,40 @@
-# Raspberry Pi 4 + Sensor Suhu DS18B20 (Selain GPIO 4) + ThingsBoard IoT
+# Raspberry Pi 4 + Sensor Suhu DS18B20 Multi-Port (Tinggal Colok, Selain GPIO 4) + ThingsBoard IoT
 
-Proyek Python siap pakai untuk membaca sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan jalur **1-Wire pada pin selain GPIO 4** (default proyek ini: **GPIO 17 / Pin Fisik 11**), kemudian mengirimkan data telemetri suhu secara real-time ke platform IoT **ThingsBoard** melalui protokol **MQTT** atau **HTTP REST API**.
+Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan mode **Multi-Port 1-Wire (Plug-and-Play / Tinggal Colok)** di **seluruh 16 port GPIO bebas selain GPIO 4** (`GPIO 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27`), kemudian mengirimkan data telemetri suhu beserta nomor pin GPIO yang terdeteksi secara real-time ke **ThingsBoard** melalui **MQTT** atau **HTTP REST API**.
 
 > [!IMPORTANT]
-> ### WAJIB SETUP 1-WIRE KHUSUS (SELAIN GPIO 4 DEFAULT)!
+> ### WAJIB SETUP MULTI-PORT 1-WIRE (TINGGAL COLOK DI SEMUA PORT BEBAS)!
 > Sensor DS18B20 **100% WAJIB** menggunakan driver kernel **1-Wire (`w1-gpio` & `w1-therm`)**.
-> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` secara default mengunci 1-Wire ke **GPIO 4 (Pin Fisik 7)**.
+> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` hanya mengunci 1-Wire ke **GPIO 4 (Pin Fisik 7)**.
 >
-> **Cara Cepat Mengaktifkan 1-Wire di Pin Selain GPIO 4 (Contoh Default Proyek: `GPIO 17` / Pin Fisik 11):**
+> **Cara Cepat Mengaktifkan Semua 16 Port GPIO Bebas Sekaligus (Siap Tinggal Colok):**
 >
-> 1. **Hardware Wajib:** Pasang resistor pull-up **`4.7 kΩ`** di antara **`3.3V` (Pin Fisik 1)** dan **`GPIO 17` (Pin Fisik 11)**.
-> 2. **Setup Permanen (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)*, lalu pastikan baris `dtoverlay` ditulis dengan parameter **`gpiopin=`**:
->    ```diff
->    - dtoverlay=w1-gpio
->    + dtoverlay=w1-gpio,gpiopin=17
+> 1. **Hardware Wajib di Kabel/Modul Sensor:** Gunakan modul DS18B20 yang sudah ber-resistor `4.7 kΩ` (mis. KY-001) **atau** pasang resistor pull-up **`4.7 kΩ`** langsung pada ujung konektor kabel sensor di antara jalur **`VDD (3.3V)`** dan **`DATA`**, sehingga Anda bebas memindah-mindah colokan kabel `DATA` ke port GPIO mana pun.
+> 2. **Setup Permanen (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)*, tambahkan semua 16 port bebas berikut lalu `sudo reboot`:
+>    ```ini
+>    dtoverlay=w1-gpio,gpiopin=5
+>    dtoverlay=w1-gpio,gpiopin=6
+>    dtoverlay=w1-gpio,gpiopin=12
+>    dtoverlay=w1-gpio,gpiopin=13
+>    dtoverlay=w1-gpio,gpiopin=16
+>    dtoverlay=w1-gpio,gpiopin=17
+>    dtoverlay=w1-gpio,gpiopin=18
+>    dtoverlay=w1-gpio,gpiopin=19
+>    dtoverlay=w1-gpio,gpiopin=20
+>    dtoverlay=w1-gpio,gpiopin=21
+>    dtoverlay=w1-gpio,gpiopin=22
+>    dtoverlay=w1-gpio,gpiopin=23
+>    dtoverlay=w1-gpio,gpiopin=24
+>    dtoverlay=w1-gpio,gpiopin=25
+>    dtoverlay=w1-gpio,gpiopin=26
+>    dtoverlay=w1-gpio,gpiopin=27
 >    ```
->    *(Simpan lalu jalankan `sudo reboot`. Ganti angka `17` dengan nomor **BCM GPIO** lain jika memakai pin selain GPIO 17).*
-> 3. **Atau Tes Langsung Tanpa Reboot:**
+> 3. **Atau Tes Langsung Tanpa Reboot (Semua 16 Port):**
 >    ```bash
->    sudo dtoverlay w1-gpio gpiopin=17 && sudo modprobe w1-therm
+>    for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do sudo dtoverlay w1-gpio gpiopin=$p; done && sudo modprobe w1-therm
 >    ```
 >
-> Panduan detail langkah demi langkah tersedia di bagian **[WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default](#wajib-cara-setup-1-wire-selain-gpio-4-default)**.
+> Panduan detail tersedia di bagian **[WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default](#wajib-cara-setup-1-wire-selain-gpio-4-default)**.
 
 ---
 
@@ -104,21 +117,34 @@ Perbandingan konfigurasi default vs konfigurasi selain GPIO 4:
 
 ### Pilihan Pin GPIO Selain GPIO 4
 
-Proyek ini menggunakan **GPIO 17 (Pin Fisik 11)** sebagai standar, namun Anda bebas menggantinya ke pin GPIO digital bebas lainnya sesuai tabel berikut:
+Dari total 28 pin GPIO pada header 40-pin Raspberry Pi 4 (`BCM 0` s/d `BCM 27`), terdapat **16 port GPIO murni** yang bebas fungsi khusus default dan dapat diaktifkan semuanya sekaligus untuk 1-Wire (**mode tinggal colok**):
 
 > [!CAUTION]
 > Parameter `gpiopin=` **WAJIB diisi nomor GPIO BCM**, **BUKAN nomor urutan Pin Fisik di papan!**
-> Contoh: Untuk **Pin Fisik 11**, tulis **`gpiopin=17`** (karena Pin Fisik 11 adalah **BCM GPIO 17**). Jangan menulis `gpiopin=11` karena `11` adalah BCM GPIO 11 (jalur SPI SCLK di Pin Fisik 23).
+> Contoh: Untuk **Pin Fisik 11**, tulis **`gpiopin=17`** (karena Pin Fisik 11 adalah **BCM GPIO 17**).
 
-| Pin BCM (Gunakan di `gpiopin=`) | Pin Fisik Header RPi 4 | Status untuk 1-Wire DS18B20 |
+#### 1. Daftar 16 Port GPIO Bebas Default (Direkomendasikan Aktif Semua)
+
+| Pin BCM (`gpiopin=`) | Pin Fisik Header RPi 4 | Pin BCM (`gpiopin=`) | Pin Fisik Header RPi 4 |
+| :--- | :--- | :--- | :--- |
+| **`GPIO 5`** | **Pin 29** | **`GPIO 20`** | **Pin 38** |
+| **`GPIO 6`** | **Pin 31** | **`GPIO 21`** | **Pin 40** |
+| **`GPIO 12`** | **Pin 32** | **`GPIO 22`** | **Pin 15** |
+| **`GPIO 13`** | **Pin 33** | **`GPIO 23`** | **Pin 16** |
+| **`GPIO 16`** | **Pin 36** | **`GPIO 24`** | **Pin 18** |
+| **`GPIO 17`** | **Pin 11** | **`GPIO 25`** | **Pin 22** |
+| **`GPIO 18`** | **Pin 12** | **`GPIO 26`** | **Pin 37** |
+| **`GPIO 19`** | **Pin 35** | **`GPIO 27`** | **Pin 13** |
+
+#### 2. Daftar Port Opsional & Port yang Wajib Dihindari
+
+| Kelompok Pin BCM | Pin Fisik Header RPi 4 | Status untuk 1-Wire DS18B20 |
 | :--- | :--- | :--- |
-| **GPIO 17** *(Default Proyek)* | **Pin 11** | **Direkomendasikan** — bebas fungsi khusus default |
-| **GPIO 27** | **Pin 13** | **Direkomendasikan** — bebas fungsi khusus default |
-| **GPIO 22** | **Pin 15** | **Direkomendasikan** — bebas fungsi khusus default |
-| **GPIO 5 / 6 / 13 / 19 / 26** | Pin 29 / 31 / 33 / 35 / 37 | Aman digunakan jika tidak dipakai proyek lain |
-| GPIO 4 | Pin 7 | Sengaja **dihindari** sesuai kebutuhan proyek ini |
-| GPIO 2 & GPIO 3 (SDA/SCL) | Pin 3 & Pin 5 | **Hindari** — memiliki resistor pull-up permanen `1.8 kΩ` di PCB RPi 4 untuk I2C |
-| GPIO 14 & GPIO 15 (TX/RX) | Pin 8 & Pin 10 | **Hindari** — bentrok dengan komunikasi Serial/UART console |
+| `GPIO 7, 8, 9, 10, 11` (SPI0) | Pin `26, 24, 21, 19, 23` | **Opsional (+5 port)** — aman dipakai **hanya jika** SPI dinonaktifkan (`dtparam=spi=on` tidak aktif) |
+| `GPIO 4` | Pin `7` | Sengaja **dihindari** sesuai kebutuhan proyek ini (bebas untuk HAT/perangkat lain) |
+| `GPIO 0` & `GPIO 1` (ID_SD/SC) | Pin `27` & `28` | **Dilarang** — dicadangkan firmware untuk pembacaan HAT EEPROM saat boot |
+| `GPIO 2` & `GPIO 3` (SDA/SCL) | Pin `3` & `5` | **Hindari** — memiliki resistor pull-up fisik permanen `1.8 kΩ` di PCB RPi 4 untuk I2C |
+| `GPIO 14` & `GPIO 15` (TX/RX) | Pin `8` & `10` | **Hindari** — dipakai komunikasi Serial / UART console |
 
 ---
 
@@ -240,19 +266,41 @@ flowchart LR
    # sudo nano /boot/config.txt
    ```
 
-3. **Cek apakah pernah mengaktifkan 1-Wire lewat `raspi-config`, lalu atur `gpiopin=17`:**
-   - Jika di dalam file **sudah ada** baris `dtoverlay=w1-gpio` (bekas `raspi-config`), **UBAH** baris tersebut (atau beri tanda komentar `#`) agar **GPIO 4 benar-benar dilepas** dan tidak bentrok:
+3. **Aktifkan semua 16 port GPIO bebas (selain GPIO 4) agar siap tinggal colok:**
+   - Jika di dalam file **sudah ada** baris `dtoverlay=w1-gpio` tanpa parameter (bekas `raspi-config`), beri tanda komentar `#` agar **GPIO 4 dilepas**:
 
      ```diff
      - dtoverlay=w1-gpio
-     + dtoverlay=w1-gpio,gpiopin=17
+     + #dtoverlay=w1-gpio
      ```
 
-   - Jika **belum ada** sama sekali, gulir ke baris paling bawah (di bawah blok `[all]`) lalu tambahkan:
+   - Gulir ke baris paling bawah (di bawah blok `[all]`) lalu tambahkan seluruh port bebas berikut (hapus baris pin tertentu hanya jika pin tersebut dipakai sensor/aktuator lain):
 
      ```ini
-     # WAJIB: Aktifkan 1-Wire pada GPIO 17 (Pin Fisik 11) - SELAIN GPIO 4 DEFAULT
+     # Multi-Port 1-Wire (16 GPIO bebas selain GPIO 4 - siap tinggal colok)
+     dtoverlay=w1-gpio,gpiopin=5
+     dtoverlay=w1-gpio,gpiopin=6
+     dtoverlay=w1-gpio,gpiopin=12
+     dtoverlay=w1-gpio,gpiopin=13
+     dtoverlay=w1-gpio,gpiopin=16
      dtoverlay=w1-gpio,gpiopin=17
+     dtoverlay=w1-gpio,gpiopin=18
+     dtoverlay=w1-gpio,gpiopin=19
+     dtoverlay=w1-gpio,gpiopin=20
+     dtoverlay=w1-gpio,gpiopin=21
+     dtoverlay=w1-gpio,gpiopin=22
+     dtoverlay=w1-gpio,gpiopin=23
+     dtoverlay=w1-gpio,gpiopin=24
+     dtoverlay=w1-gpio,gpiopin=25
+     dtoverlay=w1-gpio,gpiopin=26
+     dtoverlay=w1-gpio,gpiopin=27
+
+     # Opsional +5 port tambahan (uncomment HANYA jika bus SPI0 tidak dipakai):
+     # dtoverlay=w1-gpio,gpiopin=7
+     # dtoverlay=w1-gpio,gpiopin=8
+     # dtoverlay=w1-gpio,gpiopin=9
+     # dtoverlay=w1-gpio,gpiopin=10
+     # dtoverlay=w1-gpio,gpiopin=11
      ```
 
 4. **Simpan perubahan dan Reboot Raspberry Pi 4:**
@@ -262,29 +310,33 @@ flowchart LR
    sudo reboot
    ```
 
-### Cara B: Setup Cepat Satu Baris Perintah (One-Liner)
+### Cara B: Setup Cepat Satu Baris Perintah (One-Liner Semua 16 Port)
 
-Jika ingin mengonfigurasi `config.txt` secara otomatis lewat terminal SSH tanpa mengedit manual (otomatis mendeteksi Bookworm `/boot/firmware/config.txt` maupun Bullseye `/boot/config.txt`, serta mengganti `dtoverlay=w1-gpio` default menjadi `gpiopin=17`):
+Jika ingin mendaftarkan ke-16 port bebas ke `config.txt` secara otomatis lewat terminal SSH tanpa mengedit manual (otomatis mendeteksi Bookworm `/boot/firmware/config.txt` maupun Bullseye `/boot/config.txt`):
 
 ```bash
 CFG="/boot/firmware/config.txt"; [ ! -f "$CFG" ] && CFG="/boot/config.txt"
 sudo sed -i 's/^dtoverlay=w1-gpio$/#dtoverlay=w1-gpio (dinonaktifkan agar bebas dari GPIO 4)/' "$CFG"
-grep -q '^dtoverlay=w1-gpio,gpiopin=17' "$CFG" || echo 'dtoverlay=w1-gpio,gpiopin=17' | sudo tee -a "$CFG"
-tail -n 5 "$CFG"
+for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
+  grep -q "^dtoverlay=w1-gpio,gpiopin=$p$" "$CFG" || echo "dtoverlay=w1-gpio,gpiopin=$p" | sudo tee -a "$CFG" >/dev/null
+done
+grep '^dtoverlay=w1-gpio' "$CFG"
 ```
 
-Setelah memastikan baris `dtoverlay=w1-gpio,gpiopin=17` tampil di output terakhir, jalankan:
+Setelah daftar 16 baris `dtoverlay=w1-gpio,gpiopin=...` tampil, jalankan:
 
 ```bash
 sudo reboot
 ```
 
-### Cara C: Aktifkan Langsung Tanpa Reboot (Sementara)
+### Cara C: Aktifkan Langsung Tanpa Reboot (Sementara Semua 16 Port)
 
-Jika Anda tidak ingin me-reboot Raspberry Pi 4 sekarang, muat overlay `w1-gpio` pada **GPIO 17** secara dinamis di *runtime*:
+Jika ingin mengetes seluruh 16 port detik ini juga tanpa reboot:
 
 ```bash
-sudo dtoverlay w1-gpio gpiopin=17
+for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
+  sudo dtoverlay w1-gpio gpiopin=$p
+done
 sudo modprobe w1-therm
 ```
 
@@ -293,21 +345,16 @@ sudo modprobe w1-therm
 > - Di dalam file **`config.txt`** -> gunakan **koma (`,`)**: `dtoverlay=w1-gpio,gpiopin=17`
 > - Di perintah terminal **`sudo dtoverlay`** -> gunakan **spasi (` `)**: `sudo dtoverlay w1-gpio gpiopin=17`
 >
-> *(Konfigurasi Cara C bersifat sementara dan akan hilang saat reboot. Tetap terapkan **Cara A** atau **Cara B** untuk penggunaan permanen).*
+> *(Konfigurasi Cara C bersifat sementara dan hilang saat reboot. Gunakan **Cara A** atau **Cara B** untuk permanen).*
 
-### Cara Mengganti ke Pin GPIO Lain (Misal GPIO 27 atau GPIO 22)
+### Catatan Penting Mode Multi-Port "Tinggal Colok"
 
-Apabila **GPIO 17** juga sedang terpakai di Raspberry Pi 4 Anda dan Anda ingin memakai pin selain GPIO 4 lainnya (misalnya **GPIO 27 / Pin Fisik 13** atau **GPIO 22 / Pin Fisik 15**), cukup sesuaikan **3 titik** berikut agar sinkron:
-
-1. **Kabel Fisik & Resistor Pull-Up `4.7 kΩ`**: Pindahkan kabel `DATA` sensor DS18B20 beserta kaki resistor pull-up `4.7 kΩ` (dari `3.3V`) ke pin fisik yang baru (misal Pin Fisik 13 untuk `GPIO 27`).
-2. **Parameter `gpiopin=` di `config.txt`** (atau perintah `sudo dtoverlay`):
-   ```ini
-   dtoverlay=w1-gpio,gpiopin=27
-   ```
-3. **Variabel `W1_GPIO_PIN` di bagian paling atas kode `ds18b20_thingsboard.py`**:
-   ```python
-   W1_GPIO_PIN = 27
-   ```
+1. **Posisi Resistor Pull-Up `4.7 kΩ`:**
+   Agar benar-benar tinggal pindah colok tanpa merangkai ulang resistor di breadboard, gunakan **modul breakout DS18B20 (KY-001)** yang sudah memiliki resistor `4.7 kΩ` bawaan, **atau** pasang resistor `4.7 kΩ` langsung menempel di konektor kabel sensor antara kabel **`VDD` (Merah / `3.3V`)** dan **`DATA` (Kuning)**.
+2. **Penanganan Port Kosong (Anti-*Ghost Device* `00-xxxx` & Hemat CPU):**
+   Overlay standar `w1-gpio` kernel mematikan pull-up internal SoC (`brcm,pull = <0>`). Port aktif yang dibiarkan kosong (*floating*) dapat terbaca sebagai sinyal `LOW` palsu dan memunculkan *ghost device* `00-xxxxxxxxxxxx`.
+   - Script `ds18b20_thingsboard.py` (`AUTO_PULL_UP_IDLE_PORTS = True`) **secara otomatis** menyalakan *internal pull-up* (`~50 kΩ`) pada semua port 1-Wire aktif melalui `pinctrl` (Bookworm) atau `raspi-gpio` (Bullseye) saat dijalankan, sehingga port yang belum dicolok tetap stabil `HIGH` tanpa *ghost device* dan beban CPU tetap sangat ringan.
+   - Jika ingin menonaktifkan salah satu port karena hendak dipakai perangkat lain (mis. relay/LED/PWM), hapus/komentari baris `dtoverlay=w1-gpio,gpiopin=<nomor>` terkait di `config.txt`.
 
 ### Verifikasi Pin 1-Wire dan Sensor Terbaca di Linux
 
@@ -407,9 +454,14 @@ Setelah script Python dijalankan di Thonny (lihat bagian [Menjalankan Kode di Th
   "temperature_c": 28.38,
   "temperature_f": 83.08,
   "sensor_id": "28-01204f8a9b1c",
-  "gpio_pin": 17
+  "active_sensor_count": 1,
+  "gpio_pin": 18,
+  "temperature_c_gpio18": 28.38,
+  "sensor_id_gpio18": "28-01204f8a9b1c"
 }
 ```
+
+*(Jika Anda mencolok beberapa sensor DS18B20 sekaligus di port berbeda — misalnya di `GPIO 17` dan `GPIO 18` — semuanya otomatis dikirim bersamaan dalam `temperature_c_gpio17`, `temperature_c_gpio18`, dst.)*
 
 Untuk memastikan data sudah masuk ke ThingsBoard:
 
@@ -496,10 +548,11 @@ THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika
 THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"
 THINGSBOARD_HTTP_TIMEOUT = 10
 
-# Konfigurasi Sensor Suhu DS18B20 (1-Wire pada Pin Selain GPIO 4)
-W1_GPIO_PIN = 17                                             # Nomor BCM GPIO selain 4 (17 = Pin Fisik 11)
-DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar ID sensor 28-xxxx terdeteksi otomatis
+# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port 1-Wire Tinggal Colok)
+W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEMUA port 1-Wire aktif (isi mis. 17 jika ingin kunci 1 port saja)
+DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
 
 # Mode Belajar / Uji Coba di Thonny
 SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa sensor fisik

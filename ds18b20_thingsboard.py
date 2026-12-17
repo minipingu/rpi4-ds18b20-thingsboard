@@ -1,21 +1,34 @@
 #!/usr/bin/env python3
 """
-Raspberry Pi 4 - DS18B20 (1-Wire Selain GPIO 4) ke ThingsBoard (Siap Jalankan di Thonny)
+Raspberry Pi 4 - DS18B20 Multi-Port 1-Wire (Tinggal Colok) ke ThingsBoard (Thonny Ready)
 ========================================================================================
-Membaca sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825) pada
-Raspberry Pi 4 menggunakan jalur 1-Wire di pin selain GPIO 4 (default: GPIO 17 /
-Pin Fisik 11), lalu mengirim data suhu ke ThingsBoard (default: Server EU).
+Membaca satu atau banyak sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825)
+pada Raspberry Pi 4 di SEMUA port GPIO bebas selain GPIO 4 (mode plug-and-play / tinggal
+colok ke port mana saja yang sudah diaktifkan), lalu mengirim data suhu ke ThingsBoard.
 
 Cara Pakai di Thonny IDE (Raspberry Pi 4):
   1. Buka file `ds18b20_thingsboard.py` ini di Thonny.
   2. Ganti nilai `THINGSBOARD_TOKEN` di bawah dengan Access Token Device Anda.
   3. Klik tombol hijau Run (▶) atau tekan F5.
 
-Prasyarat Wajib 1-Wire pada Raspberry Pi 4 (GPIO 17 - Selain GPIO 4):
-  - Permanen : tambahkan `dtoverlay=w1-gpio,gpiopin=17` di
-               `/boot/firmware/config.txt` (Bookworm) atau `/boot/config.txt` (Bullseye)
-               lalu `sudo reboot`.
-  - Sementara: `sudo dtoverlay w1-gpio gpiopin=17 && sudo modprobe w1-therm`
+Setup Semua 16 Port GPIO Bebas (Selain GPIO 4) di `/boot/firmware/config.txt` (Bookworm)
+atau `/boot/config.txt` (Bullseye), lalu `sudo reboot`:
+  dtoverlay=w1-gpio,gpiopin=5
+  dtoverlay=w1-gpio,gpiopin=6
+  dtoverlay=w1-gpio,gpiopin=12
+  dtoverlay=w1-gpio,gpiopin=13
+  dtoverlay=w1-gpio,gpiopin=16
+  dtoverlay=w1-gpio,gpiopin=17
+  dtoverlay=w1-gpio,gpiopin=18
+  dtoverlay=w1-gpio,gpiopin=19
+  dtoverlay=w1-gpio,gpiopin=20
+  dtoverlay=w1-gpio,gpiopin=21
+  dtoverlay=w1-gpio,gpiopin=22
+  dtoverlay=w1-gpio,gpiopin=23
+  dtoverlay=w1-gpio,gpiopin=24
+  dtoverlay=w1-gpio,gpiopin=25
+  dtoverlay=w1-gpio,gpiopin=26
+  dtoverlay=w1-gpio,gpiopin=27
 """
 
 from __future__ import annotations
@@ -26,8 +39,10 @@ import json
 import logging
 import os
 import random
+import shutil
 import signal
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
@@ -70,10 +85,17 @@ THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika
 THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"           # Topic MQTT telemetri standar ThingsBoard
 THINGSBOARD_HTTP_TIMEOUT = 10                                # Batas waktu tunggu HTTP/HTTPS (detik)
 
-# Konfigurasi Sensor Suhu DS18B20 (1-Wire pada Pin Selain GPIO 4)
-W1_GPIO_PIN = 17                                             # Nomor BCM GPIO selain 4 (17 = Pin Fisik 11)
-DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar ID sensor 28-xxxx terdeteksi otomatis
+# Daftar 16 port BCM GPIO Raspberry Pi 4 yang 100% bebas fungsi khusus default
+# (bebas dari GPIO 4, I2C GPIO 2-3, UART GPIO 14-15, SPI0 GPIO 7-11, & HAT EEPROM GPIO 0-1):
+AVAILABLE_W1_GPIO_PINS = (5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+# Opsional 5 pin SPI0 (bisa ikut diaktifkan di config.txt jika interface SPI tidak dipakai):
+OPTIONAL_SPI_W1_GPIO_PINS = (7, 8, 9, 10, 11)
+
+# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port 1-Wire Tinggal Colok)
+W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEMUA port 1-Wire aktif (isi mis. 17 jika ingin kunci 1 port saja)
+DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
 
 # Mode Belajar / Uji Coba di Thonny (ubah ke True jika ingin mengetes bertahap)
 SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa perlu sensor fisik
@@ -102,6 +124,20 @@ def _handle_signal(signum: int, _frame: Any) -> None:
     _RUNNING = False
 
 
+@dataclass(frozen=True)
+class W1MasterBus:
+    master_name: str
+    gpio_pin: Optional[int]
+    sensor_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SensorReading:
+    sensor_id: str
+    temperature_c: float
+    gpio_pin: Optional[int]
+
+
 @dataclass
 class AppConfig:
     server_url: str
@@ -110,16 +146,139 @@ class AppConfig:
     token: str
     protocol: str  # "mqtt" | "http"
     use_tls: bool
-    gpio_pin: int
+    gpio_pin: int  # 0 = auto-scan semua port aktif, >0 = filter port BCM tertentu
     sensor_id: Optional[str]
     interval: float
     simulate: bool
     dry_run: bool
     once: bool
+    auto_pullup: bool = True
 
 
 class DS18SensorError(RuntimeError):
     """Exception ketika sensor DS18x20 tidak ditemukan atau gagal dibaca."""
+
+
+def _master_sort_key(master_path: str) -> tuple[int, str]:
+    name = os.path.basename(master_path)
+    suffix = name.removeprefix("w1_bus_master")
+    return (int(suffix), name) if suffix.isdigit() else (9999, name)
+
+
+def _resolve_master_gpio_pin(master_dir: Path) -> Optional[int]:
+    """
+    Mendeteksi nomor BCM GPIO dari sebuah `w1_bus_masterX` melalui sysfs Linux:
+      1. Properti Device Tree biner `of_node/gpios` (cell ke-2 big-endian 32-bit).
+      2. Fallback unit-address hex pada nama platform device `onewire@<hex>`.
+    """
+    try:
+        resolved = master_dir.resolve()
+    except OSError:
+        resolved = master_dir
+
+    gpios_candidates = (
+        resolved.parent / "of_node" / "gpios",
+        master_dir / "device" / "of_node" / "gpios",
+    )
+    for gpios_file in gpios_candidates:
+        try:
+            if gpios_file.is_file():
+                raw = gpios_file.read_bytes()
+                if len(raw) >= 8:
+                    return int.from_bytes(raw[4:8], byteorder="big")
+        except OSError:
+            continue
+
+    for ancestor in (resolved.parent, resolved):
+        node_name = ancestor.name
+        if node_name.startswith("onewire@"):
+            unit_hex = node_name.split("@", 1)[1]
+            if unit_hex == "0":
+                return 4
+            try:
+                return int(unit_hex, 16)
+            except ValueError:
+                return None
+
+    return None
+
+
+def discover_w1_masters(base_dir: str = W1_BASE_DIR) -> list[W1MasterBus]:
+    """Memindai seluruh bus master 1-Wire aktif (`w1_bus_master*`) beserta pin GPIO & sensornya."""
+    if not os.path.isdir(base_dir):
+        return []
+
+    masters: list[W1MasterBus] = []
+    pattern = os.path.join(base_dir, "w1_bus_master*")
+    for full_path in sorted(glob.glob(pattern), key=_master_sort_key):
+        master_dir = Path(full_path)
+        if not master_dir.is_dir():
+            continue
+
+        gpio_pin = _resolve_master_gpio_pin(master_dir)
+        slaves_file = master_dir / "w1_master_slaves"
+        sensor_ids: list[str] = []
+        if slaves_file.is_file():
+            try:
+                raw_slaves = slaves_file.read_text(encoding="utf-8")
+                for line in raw_slaves.splitlines():
+                    candidate = line.strip()
+                    if candidate.startswith(DS18_FAMILY_PREFIXES) and (Path(base_dir) / candidate).is_dir():
+                        sensor_ids.append(candidate)
+            except OSError:
+                pass
+
+        masters.append(
+            W1MasterBus(
+                master_name=master_dir.name,
+                gpio_pin=gpio_pin,
+                sensor_ids=tuple(sorted(sensor_ids)),
+            )
+        )
+    return masters
+
+
+def enable_idle_port_pullups(gpio_pins: list[int]) -> Optional[str]:
+    """
+    Mengaktifkan internal pull-up (~50 kOhm) pada pin `w1-gpio` yang aktif di Raspberry Pi OS.
+    Mencegah port yang belum dicolok sensor (floating) memunculkan ghost device `00-xxxx`
+    dan menekan beban CPU polling kernel `w1_bus_master*`.
+    """
+    if not gpio_pins or not sys.platform.startswith("linux"):
+        return None
+
+    valid_pins = sorted({pin for pin in gpio_pins if 0 <= pin <= 27})
+    if not valid_pins:
+        return None
+
+    pins_csv = ",".join(str(pin) for pin in valid_pins)
+    for tool_name in ("pinctrl", "raspi-gpio"):
+        tool_path = shutil.which(tool_name)
+        if not tool_path:
+            continue
+        try:
+            proc = subprocess.run(
+                [tool_path, "set", pins_csv, "pu"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+            )
+            if proc.returncode == 0:
+                return f"{tool_name} set {pins_csv} pu"
+            stderr_msg = proc.stderr.strip() or proc.stdout.strip()
+            logger.warning(
+                "Gagal mengaktifkan internal pull-up otomatis via %s (%s). "
+                "Jalankan manual sekali: sudo %s set %s pu",
+                tool_name,
+                stderr_msg or f"exit={proc.returncode}",
+                tool_name,
+                pins_csv,
+            )
+            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("Tidak dapat menjalankan %s: %s", tool_name, exc)
+    return None
 
 
 def discover_ds18_sensors(base_dir: str = W1_BASE_DIR) -> list[str]:
@@ -166,37 +325,11 @@ def parse_w1_slave_content(content: str) -> float:
     return round(raw_milli_c / 1000.0, 3)
 
 
-def read_ds18_temperature_c(
-    sensor_id: Optional[str] = None,
-    gpio_pin: int = 17,
+def _read_single_slave_temp_c(
+    target_id: str,
     base_dir: str = W1_BASE_DIR,
     retries: int = 3,
-) -> tuple[str, float]:
-    """
-    Membaca suhu (°C) dari sensor DS18B20 melalui sysfs kernel 1-Wire.
-    Mengembalikan tuple `(sensor_id, temperature_celsius)`.
-    """
-    if not os.path.isdir(base_dir):
-        raise DS18SensorError(
-            f"Direktori 1-Wire '{base_dir}' tidak ditemukan.\n"
-            f"Pastikan 1-Wire sudah diaktifkan pada GPIO {gpio_pin} (selain GPIO 4):\n"
-            f"  1) Sementara (tanpa reboot): sudo dtoverlay w1-gpio gpiopin={gpio_pin} && sudo modprobe w1-therm\n"
-            f"  2) Permanen (di config.txt): dtoverlay=w1-gpio,gpiopin={gpio_pin}"
-        )
-
-    target_id = sensor_id
-    if not target_id:
-        detected = discover_ds18_sensors(base_dir=base_dir)
-        if not detected:
-            raise DS18SensorError(
-                f"Tidak ada sensor DS18x20 di '{base_dir}'.\n"
-                f"Cek hal berikut:\n"
-                f"  - Wiring VCC ke 3.3V (Pin 1), GND ke GND (Pin 6/9), DATA ke GPIO {gpio_pin}\n"
-                f"  - Resistor pull-up 4.7 kOhm terpasang antara 3.3V dan jalur DATA\n"
-                f"  - Overlay aktif di GPIO {gpio_pin}: dtoverlay=w1-gpio,gpiopin={gpio_pin}"
-            )
-        target_id = detected[0]
-
+) -> float:
     slave_file = Path(base_dir) / target_id / "w1_slave"
     if not slave_file.is_file():
         raise DS18SensorError(f"File sensor '{slave_file}' tidak ditemukan.")
@@ -205,14 +338,129 @@ def read_ds18_temperature_c(
     for attempt in range(1, retries + 1):
         try:
             raw_text = slave_file.read_text(encoding="utf-8")
-            temp_c = parse_w1_slave_content(raw_text)
-            return target_id, temp_c
+            return parse_w1_slave_content(raw_text)
         except (OSError, ValueError, DS18SensorError) as exc:
             last_err = exc
             if attempt < retries:
                 time.sleep(0.35)
 
     raise DS18SensorError(f"Gagal membaca sensor {target_id} setelah {retries} percobaan: {last_err}")
+
+
+def read_all_ds18_temperatures(
+    sensor_id: Optional[str] = None,
+    gpio_pin: int = 0,
+    base_dir: str = W1_BASE_DIR,
+    retries: int = 3,
+) -> list[SensorReading]:
+    """
+    Membaca suhu (°C) dari seluruh sensor DS18x20 yang tercolok di port 1-Wire mana pun
+    (atau difilter berdasarkan `gpio_pin` > 0 dan/atau `sensor_id` spesifik).
+    """
+    if not os.path.isdir(base_dir):
+        pin_hint = gpio_pin if gpio_pin > 0 else 17
+        raise DS18SensorError(
+            f"Direktori 1-Wire '{base_dir}' tidak ditemukan.\n"
+            f"Pastikan overlay 1-Wire sudah diaktifkan di config.txt (atau jalankan sementara: "
+            f"sudo dtoverlay w1-gpio gpiopin={pin_hint} && sudo modprobe w1-therm)."
+        )
+
+    masters = discover_w1_masters(base_dir=base_dir)
+    sensor_to_pin: dict[str, Optional[int]] = {}
+    for master in masters:
+        for sid in master.sensor_ids:
+            sensor_to_pin[sid] = master.gpio_pin
+
+    active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+
+    if sensor_id:
+        if gpio_pin > 0 and sensor_id in sensor_to_pin and sensor_to_pin[sensor_id] not in (None, gpio_pin):
+            raise DS18SensorError(
+                f"Sensor {sensor_id} terdeteksi di GPIO {sensor_to_pin[sensor_id]}, "
+                f"bukan di GPIO {gpio_pin} yang dikunci."
+            )
+        candidates: list[tuple[str, Optional[int]]] = [
+            (sensor_id, sensor_to_pin.get(sensor_id, gpio_pin if gpio_pin > 0 else None))
+        ]
+    else:
+        candidates = []
+        seen: set[str] = set()
+        has_mapped_pins = bool(active_pins)
+
+        for master in masters:
+            if gpio_pin > 0 and has_mapped_pins and master.gpio_pin != gpio_pin:
+                continue
+            for sid in master.sensor_ids:
+                if sid not in seen:
+                    seen.add(sid)
+                    candidates.append((sid, master.gpio_pin))
+
+        if not (gpio_pin > 0 and has_mapped_pins):
+            for sid in discover_ds18_sensors(base_dir=base_dir):
+                if sid not in seen:
+                    seen.add(sid)
+                    fallback_pin = sensor_to_pin.get(sid, gpio_pin if gpio_pin > 0 else None)
+                    candidates.append((sid, fallback_pin))
+
+    if not candidates:
+        ports_desc = (
+            f"GPIO {gpio_pin}"
+            if gpio_pin > 0
+            else (
+                f"port GPIO aktif {active_pins}"
+                if active_pins
+                else f"bus '{base_dir}'"
+            )
+        )
+        raise DS18SensorError(
+            f"Belum ada sensor DS18x20 yang terdeteksi pada {ports_desc}.\n"
+            f"Tinggal colok sensor DS18B20 ke salah satu port GPIO aktif dan pastikan:\n"
+            f"  - VDD ke 3.3V (Pin 1/17), GND ke GND, DATA ke salah satu port GPIO 1-Wire aktif\n"
+            f"  - Resistor pull-up 4.7 kOhm terpasang antara VDD (3.3V) dan DATA pada kabel/modul sensor"
+        )
+
+    readings: list[SensorReading] = []
+    errors: list[str] = []
+    for sid, detected_pin in candidates:
+        try:
+            temp_c = _read_single_slave_temp_c(target_id=sid, base_dir=base_dir, retries=retries)
+            readings.append(
+                SensorReading(
+                    sensor_id=sid,
+                    temperature_c=temp_c,
+                    gpio_pin=detected_pin,
+                )
+            )
+        except DS18SensorError as exc:
+            errors.append(str(exc))
+
+    if not readings:
+        raise DS18SensorError("\n".join(errors))
+
+    for err_msg in errors:
+        logger.warning("Sebagian sensor gagal dibaca: %s", err_msg)
+
+    return readings
+
+
+def read_ds18_temperature_c(
+    sensor_id: Optional[str] = None,
+    gpio_pin: int = 0,
+    base_dir: str = W1_BASE_DIR,
+    retries: int = 3,
+) -> tuple[str, float]:
+    """
+    Membaca suhu (°C) dari satu sensor DS18B20 melalui sysfs kernel 1-Wire.
+    Mengembalikan tuple `(sensor_id, temperature_celsius)`.
+    """
+    readings = read_all_ds18_temperatures(
+        sensor_id=sensor_id,
+        gpio_pin=gpio_pin,
+        base_dir=base_dir,
+        retries=retries,
+    )
+    first = readings[0]
+    return first.sensor_id, first.temperature_c
 
 
 class ThingsBoardPublisher:
@@ -255,11 +503,12 @@ class ThingsBoardPublisher:
                 "atau ubah THINGSBOARD_PROTOCOL = 'http'."
             ) from exc
 
+        pin_suffix = f"gpio{self.config.gpio_pin}" if self.config.gpio_pin > 0 else "multiport"
         # Kompatibel penuh dengan paho-mqtt v2.x maupun v1.x
         if hasattr(mqtt, "CallbackAPIVersion"):
             client = mqtt.Client(
                 callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-                client_id=f"rpi4-ds18-gpio{self.config.gpio_pin}",
+                client_id=f"rpi4-ds18-{pin_suffix}",
             )
 
             def on_connect(
@@ -296,7 +545,7 @@ class ThingsBoardPublisher:
                     logger.warning("Koneksi MQTT terputus (reason=%s), mencoba reconnect...", reason_code)
 
         else:
-            client = mqtt.Client(client_id=f"rpi4-ds18-gpio{self.config.gpio_pin}")
+            client = mqtt.Client(client_id=f"rpi4-ds18-{pin_suffix}")
 
             def on_connect(_client: Any, _userdata: Any, _flags: Any, rc: int) -> None:
                 if rc == 0:
@@ -434,7 +683,15 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         "--gpio-pin",
         type=int,
         default=W1_GPIO_PIN,
-        help=f"Nomor BCM GPIO jalur DATA 1-Wire selain GPIO 4 (default: {W1_GPIO_PIN} / Pin Fisik 11)",
+        help=(
+            "Nomor BCM GPIO 1-Wire: 0 = auto-scan semua port aktif / tinggal colok "
+            f"(default: {W1_GPIO_PIN}), atau isi nomor spesifik mis. 17"
+        ),
+    )
+    parser.add_argument(
+        "--no-auto-pullup",
+        action="store_true",
+        help="Nonaktifkan pengaktifan internal pull-up (~50k) otomatis pada port 1-Wire yang kosong",
     )
     parser.add_argument(
         "--sensor-id",
@@ -467,10 +724,13 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
 
     args = parser.parse_args(argv)
 
+    if args.gpio_pin < 0 or args.gpio_pin > 27:
+        raise ValueError(f"--gpio-pin harus bernilai 0 (auto semua port) atau BCM 1..27, diterima: {args.gpio_pin}")
+
     if args.gpio_pin == 4:
         logger.warning(
             "PERINGATAN: Anda memilih GPIO 4, padahal konfigurasi proyek ini ditujukan untuk "
-            "pin SELAIN GPIO 4 (contoh: W1_GPIO_PIN = 17)."
+            "port SELAIN GPIO 4 (gunakan 0 untuk auto-scan semua port bebas)."
         )
 
     if args.protocol == "mqtt":
@@ -516,7 +776,43 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         simulate=args.simulate,
         dry_run=args.dry_run,
         once=args.once,
+        auto_pullup=AUTO_PULL_UP_IDLE_PORTS and not args.no_auto_pullup,
     )
+
+
+def build_telemetry_payload(readings: list[SensorReading], fallback_pin: int = 0) -> dict[str, Any]:
+    """
+    Menyusun payload JSON ThingsBoard yang kompatibel dengan mode 1 sensor maupun multi-port/multi-sensor.
+    """
+    primary = readings[0]
+    primary_c = round(primary.temperature_c, 2)
+    primary_f = round((primary.temperature_c * 9.0 / 5.0) + 32.0, 2)
+
+    telemetry: dict[str, Any] = {
+        "temperature_c": primary_c,
+        "temperature_f": primary_f,
+        "sensor_id": primary.sensor_id,
+        "active_sensor_count": len(readings),
+    }
+    resolved_primary_pin = primary.gpio_pin if primary.gpio_pin is not None else (fallback_pin or None)
+    if resolved_primary_pin is not None:
+        telemetry["gpio_pin"] = resolved_primary_pin
+
+    pin_counts: dict[int, int] = {}
+    for item in readings:
+        if item.gpio_pin is not None:
+            pin_counts[item.gpio_pin] = pin_counts.get(item.gpio_pin, 0) + 1
+
+    for item in readings:
+        temp_c = round(item.temperature_c, 2)
+        if item.gpio_pin is not None and pin_counts.get(item.gpio_pin, 0) == 1:
+            telemetry[f"temperature_c_gpio{item.gpio_pin}"] = temp_c
+            telemetry[f"sensor_id_gpio{item.gpio_pin}"] = item.sensor_id
+        elif len(readings) > 1:
+            clean_id = item.sensor_id.replace("-", "_")
+            telemetry[f"temperature_c_{clean_id}"] = temp_c
+
+    return telemetry
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -533,17 +829,39 @@ def main(argv: Optional[list[str]] = None) -> int:
         logger.error("Konfigurasi tidak valid: %s", exc)
         return 2
 
+    pin_mode_label = (
+        "AUTO-ALL-PORTS (Tinggal Colok)"
+        if config.gpio_pin == 0
+        else f"GPIO BCM={config.gpio_pin}"
+    )
     logger.info(
-        "Memulai pembaca DS18x20 | GPIO BCM=%d (Non-GPIO 4) | Protokol=%s | Interval=%.1fs",
-        config.gpio_pin,
+        "Memulai pembaca DS18x20 | Mode Pin=%s | Protokol=%s | Interval=%.1fs",
+        pin_mode_label,
         "DRY-RUN" if config.dry_run else config.protocol.upper(),
         config.interval,
     )
 
     if not config.simulate:
+        masters = discover_w1_masters()
+        active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
+        if active_pins:
+            logger.info(
+                "Port GPIO 1-Wire aktif di kernel (%d port, siap tinggal colok): %s",
+                len(active_pins),
+                ", ".join(f"GPIO {p}" for p in active_pins),
+            )
+            if config.auto_pullup:
+                pullup_cmd = enable_idle_port_pullups(active_pins)
+                if pullup_cmd:
+                    logger.info(
+                        "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",
+                        pullup_cmd,
+                    )
         sensors = discover_ds18_sensors()
         if sensors:
-            logger.info("Sensor DS18x20 terdeteksi di bus 1-Wire: %s", ", ".join(sensors))
+            logger.info("Sensor DS18x20 terdeteksi saat ini: %s", ", ".join(sensors))
+        else:
+            logger.info("Belum ada sensor tercolok. Silakan colok sensor DS18B20 ke port GPIO aktif mana saja...")
 
     publisher = ThingsBoardPublisher(config)
     try:
@@ -564,29 +882,26 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 if config.simulate:
                     sim_temp = round(max(18.0, min(42.0, sim_temp + random.uniform(-0.35, 0.35))), 2)
-                    sensor_id = config.sensor_id or "28-sim000017b20"
-                    temp_c = sim_temp
+                    sim_pin = config.gpio_pin if config.gpio_pin > 0 else 17
+                    sim_id = config.sensor_id or f"28-sim0000{sim_pin:02d}b20"
+                    readings = [SensorReading(sensor_id=sim_id, temperature_c=sim_temp, gpio_pin=sim_pin)]
                 else:
-                    sensor_id, temp_c = read_ds18_temperature_c(
+                    readings = read_all_ds18_temperatures(
                         sensor_id=config.sensor_id,
                         gpio_pin=config.gpio_pin,
                     )
 
-                temp_f = round((temp_c * 9.0 / 5.0) + 32.0, 2)
-                telemetry = {
-                    "temperature_c": round(temp_c, 2),
-                    "temperature_f": temp_f,
-                    "sensor_id": sensor_id,
-                    "gpio_pin": config.gpio_pin,
-                }
-
+                telemetry = build_telemetry_payload(readings, fallback_pin=config.gpio_pin)
                 publisher.publish(telemetry)
+
+                summary_parts = [
+                    f"{r.sensor_id}@GPIO{r.gpio_pin if r.gpio_pin is not None else '?'}={r.temperature_c:.2f}°C"
+                    for r in readings
+                ]
                 logger.info(
-                    "Sensor=%s | GPIO=%d | Suhu=%.2f °C (%.2f °F) -> %s",
-                    sensor_id,
-                    config.gpio_pin,
-                    temp_c,
-                    temp_f,
+                    "Terbaca %d sensor [%s] -> %s",
+                    len(readings),
+                    ", ".join(summary_parts),
                     "Shell Thonny (Dry-Run)" if config.dry_run else f"ThingsBoard ({config.host})",
                 )
             except DS18SensorError as exc:
