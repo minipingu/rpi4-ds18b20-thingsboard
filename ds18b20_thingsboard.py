@@ -1540,6 +1540,68 @@ def build_telemetry_payload(readings: list[SensorReading], fallback_pin: int = 0
     return telemetry
 
 
+def _sensor_pin_cache_path() -> Optional[Path]:
+    try:
+        return Path.home() / ".cache" / "rpi4-ds18b20-thingsboard" / "last_sensor_pins.json"
+    except (RuntimeError, OSError):
+        return None
+
+
+def _load_cached_sensor_pins(cache_file: Optional[Path] = None) -> dict[str, int]:
+    target = cache_file if cache_file is not None else _sensor_pin_cache_path()
+    if target is None or not target.is_file():
+        return {}
+    try:
+        raw_data = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(raw_data, dict):
+            return {
+                str(k): int(v)
+                for k, v in raw_data.items()
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {}
+
+
+def _save_cached_sensor_pins(pin_map: dict[str, int], cache_file: Optional[Path] = None) -> None:
+    target = cache_file if cache_file is not None else _sensor_pin_cache_path()
+    if target is None:
+        return
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(pin_map, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def check_gpio_pin_transitions(
+    readings: Sequence[SensorReading],
+    known_pins: dict[str, int],
+    cache_file: Optional[Path] = None,
+) -> list[tuple[str, int, int]]:
+    """
+    Mendeteksi perpindahan pin GPIO pada tiap sensor dibanding posisi terakhirnya.
+    Memperbarui `known_pins` (serta cache disk) sehingga setiap pindah pin hanya
+    dilaporkan tepat 1 kali sebagai tuple `(sensor_id, old_pin, new_pin)`.
+    """
+    transitions: list[tuple[str, int, int]] = []
+    changed = False
+    for item in readings:
+        if item.gpio_pin is None:
+            continue
+        prev_pin = known_pins.get(item.sensor_id)
+        if prev_pin is not None and prev_pin != item.gpio_pin:
+            transitions.append((item.sensor_id, prev_pin, item.gpio_pin))
+        if prev_pin != item.gpio_pin:
+            known_pins[item.sensor_id] = item.gpio_pin
+            changed = True
+
+    if changed:
+        _save_cached_sensor_pins(known_pins, cache_file=cache_file)
+    return transitions
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     global _RUNNING
     _RUNNING = True
@@ -1578,6 +1640,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         newly_activated = []
 
     masters = discover_w1_masters()
+    known_sensor_pins = _load_cached_sensor_pins()
+    for master in masters:
+        if master.gpio_pin is not None:
+            for sid in master.sensor_ids:
+                known_sensor_pins.setdefault(sid, master.gpio_pin)
+
     active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
     if not active_pins:
         active_pins = discover_platform_w1_pins()
@@ -1640,6 +1708,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 )
 
                 waiting_for_hotplug = False
+                for moved_id, old_pin, new_pin in check_gpio_pin_transitions(readings, known_sensor_pins):
+                    logger.info(
+                        "[PINDAH GPIO] Sensor %s terdeteksi pindah port dari GPIO %d -> GPIO %d",
+                        moved_id,
+                        old_pin,
+                        new_pin,
+                    )
+
                 telemetry = build_telemetry_payload(readings, fallback_pin=config.gpio_pin)
                 publisher.publish(telemetry)
 
