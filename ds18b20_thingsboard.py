@@ -1559,36 +1559,15 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
 
 def build_telemetry_payload(readings: list[SensorReading], fallback_pin: int = 0) -> dict[str, Any]:
     """
-    Menyusun payload JSON ThingsBoard yang kompatibel dengan mode 1 sensor maupun multi-port/multi-sensor.
+    Menyusun payload JSON ThingsBoard yang bersih — hanya mengirim nilai suhu dalam derajat Celcius.
     """
-    primary = readings[0]
-    primary_c = round(primary.temperature_c, 2)
-    primary_f = round((primary.temperature_c * 9.0 / 5.0) + 32.0, 2)
-
+    _ = fallback_pin
     telemetry: dict[str, Any] = {
-        "temperature_c": primary_c,
-        "temperature_f": primary_f,
-        "sensor_id": primary.sensor_id,
-        "active_sensor_count": len(readings),
+        "temperature_c": round(readings[0].temperature_c, 2),
     }
-    resolved_primary_pin = primary.gpio_pin if primary.gpio_pin is not None else (fallback_pin or None)
-    if resolved_primary_pin is not None:
-        telemetry["gpio_pin"] = resolved_primary_pin
-
-    pin_counts: dict[int, int] = {}
-    for item in readings:
-        if item.gpio_pin is not None:
-            pin_counts[item.gpio_pin] = pin_counts.get(item.gpio_pin, 0) + 1
-
-    for item in readings:
-        temp_c = round(item.temperature_c, 2)
-        if item.gpio_pin is not None and pin_counts.get(item.gpio_pin, 0) == 1:
-            telemetry[f"temperature_c_gpio{item.gpio_pin}"] = temp_c
-            telemetry[f"sensor_id_gpio{item.gpio_pin}"] = item.sensor_id
-        elif len(readings) > 1:
-            clean_id = item.sensor_id.replace("-", "_")
-            telemetry[f"temperature_c_{clean_id}"] = temp_c
-
+    if len(readings) > 1:
+        for idx, item in enumerate(readings[1:], start=2):
+            telemetry[f"temperature_{idx}_c"] = round(item.temperature_c, 2)
     return telemetry
 
 
