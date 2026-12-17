@@ -743,13 +743,21 @@ def read_ds18_temperature_c(
 
 def _candidate_vendor_dirs() -> list[Path]:
     candidates: list[Path] = []
-    try:
-        candidates.append(Path(__file__).resolve().parent / ".vendor")
-    except OSError:
-        pass
+    module_file = globals().get("__file__")
+    if isinstance(module_file, str) and module_file.strip():
+        try:
+            candidates.append(Path(module_file).resolve().parent / ".vendor")
+        except OSError:
+            pass
     try:
         candidates.append(Path.home() / ".cache" / "rpi4-ds18b20-thingsboard" / "vendor")
-    except RuntimeError:
+    except (RuntimeError, OSError):
+        pass
+    try:
+        cwd_vendor = Path.cwd().resolve() / ".vendor"
+        if cwd_vendor not in candidates:
+            candidates.append(cwd_vendor)
+    except OSError:
         pass
     return candidates
 
