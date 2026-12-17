@@ -1,17 +1,19 @@
-# Raspberry Pi 4 + Sensor Suhu DS18B20 Multi-Port (Tinggal Colok, Selain GPIO 4) + ThingsBoard IoT
+# Raspberry Pi 4 + Sensor Suhu DS18B20 Multi-Port (Tinggal Colok di Semua Port Bebas) + ThingsBoard IoT
 
-Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan mode **Multi-Port 1-Wire (Plug-and-Play / Tinggal Colok)** di **seluruh 16 port GPIO bebas selain GPIO 4** (`GPIO 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27`), kemudian mengirimkan data telemetri suhu beserta nomor pin GPIO yang terdeteksi secara real-time ke **ThingsBoard** melalui **MQTT** atau **HTTP REST API**.
+Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS18B20** (serta keluarga DS18 lainnya: `DS18S20`, `DS1822`, `DS1825`) pada **Raspberry Pi 4** menggunakan mode **Multi-Port 1-Wire (Plug-and-Play / Tinggal Colok)** di **seluruh 17 port GPIO bebas** (`GPIO 4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27`), kemudian mengirimkan data telemetri suhu beserta nomor pin GPIO yang terdeteksi secara real-time ke **ThingsBoard** melalui **MQTT** atau **HTTP REST API**.
 
 > [!IMPORTANT]
 > ### WAJIB SETUP MULTI-PORT 1-WIRE (TINGGAL COLOK DI SEMUA PORT BEBAS)!
 > Sensor DS18B20 **100% WAJIB** menggunakan driver kernel **1-Wire (`w1-gpio` & `w1-therm`)**.
-> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` hanya mengunci 1-Wire ke **GPIO 4 (Pin Fisik 7)**.
+> **JANGAN hanya mengaktifkan 1-Wire lewat `sudo raspi-config`**, karena `raspi-config` hanya mengaktifkan **GPIO 4 saja** sementara 16 port lainnya tetap mati.
 >
-> **Cara Cepat Mengaktifkan Semua 16 Port GPIO Bebas Sekaligus (Siap Tinggal Colok):**
+> **Cara Cepat Mengaktifkan Semua 17 Port GPIO Bebas Sekaligus (Siap Tinggal Colok):**
 >
 > 1. **Hardware Wajib di Kabel/Modul Sensor:** Gunakan modul DS18B20 yang sudah ber-resistor `4.7 kΩ` (mis. KY-001) **atau** pasang resistor pull-up **`4.7 kΩ`** langsung pada ujung konektor kabel sensor di antara jalur **`VDD (3.3V)`** dan **`DATA`**, sehingga Anda bebas memindah-mindah colokan kabel `DATA` ke port GPIO mana pun.
-> 2. **Setup Permanen (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)*, tambahkan semua 16 port bebas berikut lalu `sudo reboot`:
+> 2. **Otomatis Saat Klik Run (`AUTO_ENABLE_W1_OVERLAY = True`):** Anda **tidak wajib** mengedit `config.txt` manual — cukup atur daftar pin di `W1_GPIO_PINS` pada `ds18b20_thingsboard.py` lalu klik **Run (`▶`)** di Thonny. Program otomatis mengaktifkan `dtoverlay w1-gpio` dan `modprobe w1-therm` untuk semua pin di daftar tersebut yang belum aktif tanpa perlu reboot.
+> 3. **Opsional Setup Permanen Sejak Boot (`config.txt`):** Buka `/boot/firmware/config.txt` *(OS Bookworm)* atau `/boot/config.txt` *(OS Bullseye)* jika ingin ke-17 port sudah aktif sejak awal Raspberry Pi menyala:
 >    ```ini
+>    dtoverlay=w1-gpio,gpiopin=4
 >    dtoverlay=w1-gpio,gpiopin=5
 >    dtoverlay=w1-gpio,gpiopin=6
 >    dtoverlay=w1-gpio,gpiopin=12
@@ -29,9 +31,9 @@ Proyek Python siap pakai untuk membaca satu atau banyak sensor suhu digital **DS
 >    dtoverlay=w1-gpio,gpiopin=26
 >    dtoverlay=w1-gpio,gpiopin=27
 >    ```
-> 3. **Atau Tes Langsung Tanpa Reboot (Semua 16 Port):**
+> 4. **Atau Tes Langsung Lewat Terminal Tanpa Reboot (Semua 17 Port):**
 >    ```bash
->    for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do sudo dtoverlay w1-gpio gpiopin=$p; done && sudo modprobe w1-therm
+>    for p in 4 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do sudo dtoverlay w1-gpio gpiopin=$p; done && sudo modprobe w1-therm
 >    ```
 >
 > Panduan detail tersedia di bagian **[WAJIB: Cara Setup 1-Wire Selain GPIO 4 Default](#wajib-cara-setup-1-wire-selain-gpio-4-default)**.
@@ -117,31 +119,31 @@ Perbandingan konfigurasi default vs konfigurasi selain GPIO 4:
 
 ### Pilihan Pin GPIO Selain GPIO 4
 
-Dari total 28 pin GPIO pada header 40-pin Raspberry Pi 4 (`BCM 0` s/d `BCM 27`), terdapat **16 port GPIO murni** yang bebas fungsi khusus default dan dapat diaktifkan semuanya sekaligus untuk 1-Wire (**mode tinggal colok**):
+Dari total 28 pin GPIO pada header 40-pin Raspberry Pi 4 (`BCM 0` s/d `BCM 27`), terdapat **17 port GPIO murni** (termasuk `GPIO 4`) yang bebas fungsi khusus default dan dapat diaktifkan semuanya sekaligus untuk 1-Wire (**mode tinggal colok**):
 
 > [!CAUTION]
 > Parameter `gpiopin=` **WAJIB diisi nomor GPIO BCM**, **BUKAN nomor urutan Pin Fisik di papan!**
 > Contoh: Untuk **Pin Fisik 11**, tulis **`gpiopin=17`** (karena Pin Fisik 11 adalah **BCM GPIO 17**).
 
-#### 1. Daftar 16 Port GPIO Bebas Default (Direkomendasikan Aktif Semua)
+#### 1. Daftar 17 Port GPIO Bebas Default (Direkomendasikan Aktif Semua)
 
 | Pin BCM (`gpiopin=`) | Pin Fisik Header RPi 4 | Pin BCM (`gpiopin=`) | Pin Fisik Header RPi 4 |
 | :--- | :--- | :--- | :--- |
-| **`GPIO 5`** | **Pin 29** | **`GPIO 20`** | **Pin 38** |
-| **`GPIO 6`** | **Pin 31** | **`GPIO 21`** | **Pin 40** |
-| **`GPIO 12`** | **Pin 32** | **`GPIO 22`** | **Pin 15** |
-| **`GPIO 13`** | **Pin 33** | **`GPIO 23`** | **Pin 16** |
-| **`GPIO 16`** | **Pin 36** | **`GPIO 24`** | **Pin 18** |
-| **`GPIO 17`** | **Pin 11** | **`GPIO 25`** | **Pin 22** |
-| **`GPIO 18`** | **Pin 12** | **`GPIO 26`** | **Pin 37** |
-| **`GPIO 19`** | **Pin 35** | **`GPIO 27`** | **Pin 13** |
+| **`GPIO 4`** | **Pin 7** | **`GPIO 20`** | **Pin 38** |
+| **`GPIO 5`** | **Pin 29** | **`GPIO 21`** | **Pin 40** |
+| **`GPIO 6`** | **Pin 31** | **`GPIO 22`** | **Pin 15** |
+| **`GPIO 12`** | **Pin 32** | **`GPIO 23`** | **Pin 16** |
+| **`GPIO 13`** | **Pin 33** | **`GPIO 24`** | **Pin 18** |
+| **`GPIO 16`** | **Pin 36** | **`GPIO 25`** | **Pin 22** |
+| **`GPIO 17`** | **Pin 11** | **`GPIO 26`** | **Pin 37** |
+| **`GPIO 18`** | **Pin 12** | **`GPIO 27`** | **Pin 13** |
+| **`GPIO 19`** | **Pin 35** | — | — |
 
 #### 2. Daftar Port Opsional & Port yang Wajib Dihindari
 
 | Kelompok Pin BCM | Pin Fisik Header RPi 4 | Status untuk 1-Wire DS18B20 |
 | :--- | :--- | :--- |
 | `GPIO 7, 8, 9, 10, 11` (SPI0) | Pin `26, 24, 21, 19, 23` | **Opsional (+5 port)** — aman dipakai **hanya jika** SPI dinonaktifkan (`dtparam=spi=on` tidak aktif) |
-| `GPIO 4` | Pin `7` | Sengaja **dihindari** sesuai kebutuhan proyek ini (bebas untuk HAT/perangkat lain) |
 | `GPIO 0` & `GPIO 1` (ID_SD/SC) | Pin `27` & `28` | **Dilarang** — dicadangkan firmware untuk pembacaan HAT EEPROM saat boot |
 | `GPIO 2` & `GPIO 3` (SDA/SCL) | Pin `3` & `5` | **Hindari** — memiliki resistor pull-up fisik permanen `1.8 kΩ` di PCB RPi 4 untuk I2C |
 | `GPIO 14` & `GPIO 15` (TX/RX) | Pin `8` & `10` | **Hindari** — dipakai komunikasi Serial / UART console |
@@ -266,8 +268,8 @@ flowchart LR
    # sudo nano /boot/config.txt
    ```
 
-3. **Aktifkan semua 16 port GPIO bebas (selain GPIO 4) agar siap tinggal colok:**
-   - Jika di dalam file **sudah ada** baris `dtoverlay=w1-gpio` tanpa parameter (bekas `raspi-config`), beri tanda komentar `#` agar **GPIO 4 dilepas**:
+3. **Aktifkan semua 17 port GPIO bebas (termasuk GPIO 4) agar siap tinggal colok:**
+   - Jika di dalam file **sudah ada** baris `dtoverlay=w1-gpio` tanpa parameter (bekas `raspi-config`), ubah atau beri komentar `#` agar tidak duplikat dengan `dtoverlay=w1-gpio,gpiopin=4`:
 
      ```diff
      - dtoverlay=w1-gpio
@@ -277,7 +279,8 @@ flowchart LR
    - Gulir ke baris paling bawah (di bawah blok `[all]`) lalu tambahkan seluruh port bebas berikut (hapus baris pin tertentu hanya jika pin tersebut dipakai sensor/aktuator lain):
 
      ```ini
-     # Multi-Port 1-Wire (16 GPIO bebas selain GPIO 4 - siap tinggal colok)
+     # Multi-Port 1-Wire (17 GPIO bebas termasuk GPIO 4 - siap tinggal colok)
+     dtoverlay=w1-gpio,gpiopin=4
      dtoverlay=w1-gpio,gpiopin=5
      dtoverlay=w1-gpio,gpiopin=6
      dtoverlay=w1-gpio,gpiopin=12
@@ -310,31 +313,31 @@ flowchart LR
    sudo reboot
    ```
 
-### Cara B: Setup Cepat Satu Baris Perintah (One-Liner Semua 16 Port)
+### Cara B: Setup Cepat Satu Baris Perintah (One-Liner Semua 17 Port)
 
-Jika ingin mendaftarkan ke-16 port bebas ke `config.txt` secara otomatis lewat terminal SSH tanpa mengedit manual (otomatis mendeteksi Bookworm `/boot/firmware/config.txt` maupun Bullseye `/boot/config.txt`):
+Jika ingin mendaftarkan ke-17 port bebas ke `config.txt` secara otomatis lewat terminal SSH tanpa mengedit manual (otomatis mendeteksi Bookworm `/boot/firmware/config.txt` maupun Bullseye `/boot/config.txt`):
 
 ```bash
 CFG="/boot/firmware/config.txt"; [ ! -f "$CFG" ] && CFG="/boot/config.txt"
-sudo sed -i 's/^dtoverlay=w1-gpio$/#dtoverlay=w1-gpio (dinonaktifkan agar bebas dari GPIO 4)/' "$CFG"
-for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
+sudo sed -i 's/^dtoverlay=w1-gpio$/#dtoverlay=w1-gpio/' "$CFG"
+for p in 4 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
   grep -q "^dtoverlay=w1-gpio,gpiopin=$p$" "$CFG" || echo "dtoverlay=w1-gpio,gpiopin=$p" | sudo tee -a "$CFG" >/dev/null
 done
 grep '^dtoverlay=w1-gpio' "$CFG"
 ```
 
-Setelah daftar 16 baris `dtoverlay=w1-gpio,gpiopin=...` tampil, jalankan:
+Setelah daftar 17 baris `dtoverlay=w1-gpio,gpiopin=...` tampil, jalankan:
 
 ```bash
 sudo reboot
 ```
 
-### Cara C: Aktifkan Langsung Tanpa Reboot (Sementara Semua 16 Port)
+### Cara C: Aktifkan Langsung Tanpa Reboot (Sementara Semua 17 Port)
 
-Jika ingin mengetes seluruh 16 port detik ini juga tanpa reboot:
+Jika ingin mengetes seluruh 17 port lewat terminal detik ini juga tanpa reboot:
 
 ```bash
-for p in 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
+for p in 4 5 6 12 13 16 17 18 19 20 21 22 23 24 25 26 27; do
   sudo dtoverlay w1-gpio gpiopin=$p
 done
 sudo modprobe w1-therm
@@ -542,10 +545,12 @@ THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika
 THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"
 THINGSBOARD_HTTP_TIMEOUT = 10
 
-# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port 1-Wire Tinggal Colok)
+# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port Tinggal Colok & Auto-Overlay)
+W1_GPIO_PINS = [4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
 W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEMUA port 1-Wire aktif (isi mis. 17 jika ingin kunci 1 port saja)
 DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+AUTO_ENABLE_W1_OVERLAY = True                                # True = otomatis jalankan dtoverlay w1-gpio & modprobe w1-therm saat klik Run
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal

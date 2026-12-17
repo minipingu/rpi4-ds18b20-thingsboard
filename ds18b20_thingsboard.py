@@ -3,16 +3,18 @@
 Raspberry Pi 4 - DS18B20 Multi-Port 1-Wire (Tinggal Colok) ke ThingsBoard (Thonny Ready)
 ========================================================================================
 Membaca satu atau banyak sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825)
-pada Raspberry Pi 4 di SEMUA port GPIO bebas selain GPIO 4 (mode plug-and-play / tinggal
-colok ke port mana saja yang sudah diaktifkan), lalu mengirim data suhu ke ThingsBoard.
+pada Raspberry Pi 4 di SEMUA 17 port GPIO bebas (termasuk GPIO 4 — mode plug-and-play /
+tinggal colok ke port mana saja yang sudah diaktifkan), lalu mengirim data ke ThingsBoard.
 
-Cara Pakai di Thonny IDE (Raspberry Pi 4):
+Cara Pakai di Thonny IDE (Raspberry Pi 4) — Tanpa Wajib Edit config.txt Manual:
   1. Buka file `ds18b20_thingsboard.py` ini di Thonny.
   2. Ganti nilai `THINGSBOARD_TOKEN` di bawah dengan Access Token Device Anda.
-  3. Klik tombol hijau Run (▶) atau tekan F5.
+  3. (Opsional) Sesuaikan daftar pin di `W1_GPIO_PINS` jika ada pin yang dipakai perangkat lain.
+  4. Klik tombol hijau Run (▶) atau tekan F5 — program otomatis mengaktifkan `dtoverlay w1-gpio`,
+     modul `w1-therm`, internal pull-up port kosong, serta menginstal `paho-mqtt` bila belum ada!
 
-Setup Semua 16 Port GPIO Bebas (Selain GPIO 4) di `/boot/firmware/config.txt` (Bookworm)
-atau `/boot/config.txt` (Bullseye), lalu `sudo reboot`:
+Opsional Jika Ingin Aktif Permanen Sejak Boot Awal (`/boot/firmware/config.txt`):
+  dtoverlay=w1-gpio,gpiopin=4
   dtoverlay=w1-gpio,gpiopin=5
   dtoverlay=w1-gpio,gpiopin=6
   dtoverlay=w1-gpio,gpiopin=12
@@ -86,16 +88,19 @@ THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika
 THINGSBOARD_MQTT_TOPIC = "v1/devices/me/telemetry"           # Topic MQTT telemetri standar ThingsBoard
 THINGSBOARD_HTTP_TIMEOUT = 10                                # Batas waktu tunggu HTTP/HTTPS (detik)
 
-# Daftar 16 port BCM GPIO Raspberry Pi 4 yang 100% bebas fungsi khusus default
-# (bebas dari GPIO 4, I2C GPIO 2-3, UART GPIO 14-15, SPI0 GPIO 7-11, & HAT EEPROM GPIO 0-1):
-AVAILABLE_W1_GPIO_PINS = (5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
-# Opsional 5 pin SPI0 (bisa ikut diaktifkan di config.txt jika interface SPI tidak dipakai):
+# Daftar 17 port BCM GPIO Raspberry Pi 4 yang 100% bebas fungsi khusus default
+# (bebas dari I2C GPIO 2-3, UART GPIO 14-15, SPI0 GPIO 7-11, & HAT EEPROM GPIO 0-1):
+AVAILABLE_W1_GPIO_PINS = (4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+# Opsional 5 pin SPI0 (bisa ditambahkan ke W1_GPIO_PINS jika bus SPI0 tidak dipakai):
 OPTIONAL_SPI_W1_GPIO_PINS = (7, 8, 9, 10, 11)
 
-# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port 1-Wire Tinggal Colok)
+# Konfigurasi Sensor Suhu DS18B20 (Mode Multi-Port Tinggal Colok & Auto-Overlay)
+# Saat klik Run (▶), semua pin di W1_GPIO_PINS yang belum aktif otomatis dinyalakan via dtoverlay & w1-therm:
+W1_GPIO_PINS = [4, 5, 6, 12, 13, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
 W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEMUA port 1-Wire aktif (isi mis. 17 jika ingin kunci 1 port saja)
 DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
+AUTO_ENABLE_W1_OVERLAY = True                                # True = otomatis jalankan dtoverlay w1-gpio & modprobe w1-therm saat klik Run
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
 AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
 AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
@@ -155,6 +160,8 @@ class AppConfig:
     simulate: bool
     dry_run: bool
     once: bool
+    gpio_pins: tuple[int, ...] = AVAILABLE_W1_GPIO_PINS
+    auto_overlay: bool = True
     auto_pullup: bool = True
     auto_install_mqtt: bool = True
     auto_fallback_http: bool = True
@@ -242,6 +249,140 @@ def discover_w1_masters(base_dir: str = W1_BASE_DIR) -> list[W1MasterBus]:
             )
         )
     return masters
+
+
+def _find_system_binary(name: str) -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    for directory in ("/usr/bin", "/usr/sbin", "/sbin", "/bin"):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _build_privileged_cmd(binary_path: str, *args: str) -> Optional[list[str]]:
+    if getattr(os, "geteuid", lambda: -1)() == 0:
+        return [binary_path, *args]
+    sudo_path = _find_system_binary("sudo")
+    if sudo_path:
+        return [sudo_path, "-n", binary_path, *args]
+    return None
+
+
+def ensure_w1_kernel_overlays(
+    target_pins: tuple[int, ...],
+    base_dir: str = W1_BASE_DIR,
+    therm_module_dir: str = "/sys/module/w1_therm",
+) -> list[int]:
+    """
+    Mengaktifkan `dtoverlay w1-gpio gpiopin=<pin>` dan modul `w1-therm` secara otomatis di runtime
+    untuk seluruh pin di `target_pins` yang belum aktif di kernel Linux (tanpa perlu edit config.txt
+    atau reboot). Pin yang sudah aktif dari `config.txt` otomatis dilewati.
+    """
+    if not target_pins or not sys.platform.startswith("linux"):
+        return []
+
+    masters = discover_w1_masters(base_dir=base_dir)
+    already_active = {m.gpio_pin for m in masters if m.gpio_pin is not None}
+
+    missing_pins: list[int] = []
+    seen_pins: set[int] = set()
+    for pin in target_pins:
+        if pin in seen_pins:
+            continue
+        seen_pins.add(pin)
+        if pin < 2 or pin > 27:
+            logger.warning("Mengabaikan GPIO %d di W1_GPIO_PINS (hanya BCM 2..27 yang valid untuk 1-Wire).", pin)
+            continue
+        if pin not in already_active:
+            missing_pins.append(pin)
+
+    therm_loaded = os.path.isdir(therm_module_dir)
+    if not missing_pins and therm_loaded:
+        return []
+
+    newly_activated: list[int] = []
+    if missing_pins:
+        dtoverlay_bin = _find_system_binary("dtoverlay")
+        if dtoverlay_bin is None:
+            logger.warning(
+                "Perintah 'dtoverlay' tidak ditemukan; lewati auto-aktivasi port %s.",
+                missing_pins,
+            )
+        elif _build_privileged_cmd(dtoverlay_bin) is None:
+            logger.warning(
+                "Tidak memiliki akses root/sudo untuk menjalankan 'dtoverlay' pada port %s.",
+                missing_pins,
+            )
+        else:
+            logger.info(
+                "Mengaktifkan otomatis dtoverlay w1-gpio untuk %d port yang belum aktif: %s",
+                len(missing_pins),
+                ", ".join(f"GPIO {p}" for p in missing_pins),
+            )
+            failed_pins: list[int] = []
+            last_error = ""
+            for pin in missing_pins:
+                cmd = _build_privileged_cmd(dtoverlay_bin, "w1-gpio", f"gpiopin={pin}")
+                if cmd is None:
+                    break
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=5.0,
+                    )
+                    if proc.returncode == 0:
+                        newly_activated.append(pin)
+                    else:
+                        err_text = (proc.stderr or proc.stdout).strip()
+                        last_error = err_text or f"exit={proc.returncode}"
+                        failed_pins.append(pin)
+                        if "password is required" in err_text.lower() or "terminal is required" in err_text.lower():
+                            failed_pins.extend(p for p in missing_pins if p > pin and p not in failed_pins)
+                            break
+                except (OSError, subprocess.SubprocessError) as exc:
+                    last_error = str(exc)
+                    failed_pins.append(pin)
+
+            if newly_activated:
+                logger.info(
+                    "Berhasil mengaktifkan %d port 1-Wire baru secara otomatis: %s",
+                    len(newly_activated),
+                    ", ".join(f"GPIO {p}" for p in newly_activated),
+                )
+            if failed_pins:
+                logger.warning(
+                    "Sebagian port gagal diaktifkan otomatis (%s): %s",
+                    ", ".join(f"GPIO {p}" for p in failed_pins),
+                    last_error,
+                )
+
+    if not os.path.isdir(therm_module_dir) and (already_active or newly_activated):
+        modprobe_bin = _find_system_binary("modprobe")
+        mod_cmd = _build_privileged_cmd(modprobe_bin, "w1-therm") if modprobe_bin else None
+        if mod_cmd is not None:
+            try:
+                mod_proc = subprocess.run(
+                    mod_cmd,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                )
+                if mod_proc.returncode == 0:
+                    logger.info("Modul kernel 'w1-therm' berhasil dimuat otomatis.")
+                else:
+                    mod_err = (mod_proc.stderr or mod_proc.stdout).strip()
+                    logger.warning("Gagal memuat modul 'w1-therm' otomatis: %s", mod_err or f"exit={mod_proc.returncode}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("Gagal menjalankan modprobe w1-therm: %s", exc)
+
+    return newly_activated
 
 
 def enable_idle_port_pullups(gpio_pins: list[int]) -> Optional[str]:
@@ -788,6 +929,37 @@ class ThingsBoardPublisher:
                 logger.debug("Gagal menutup koneksi MQTT: %s", exc)
 
 
+def _parse_gpio_pins_csv(raw_csv: str) -> tuple[int, ...]:
+    """Mem-parsing string daftar pin BCM (contoh: '17,18,19' atau '5,6,12-13,16-27')."""
+    pins: list[int] = []
+    seen: set[int] = set()
+    for token in raw_csv.split(","):
+        part = token.strip()
+        if not part:
+            continue
+        if "-" in part:
+            bounds = part.split("-", 1)
+            start_pin, end_pin = int(bounds[0].strip()), int(bounds[1].strip())
+            if start_pin > end_pin:
+                raise ValueError(f"Rentang GPIO terbalik: '{part}'")
+            pin_iter = range(start_pin, end_pin + 1)
+        else:
+            pin_iter = range(int(part), int(part) + 1)
+
+        for pin in pin_iter:
+            if pin < 2 or pin > 27:
+                raise ValueError(
+                    f"Nomor BCM GPIO {pin} tidak valid untuk 1-Wire (gunakan BCM 2..27; GPIO 0 & 1 khusus EEPROM)."
+                )
+            if pin not in seen:
+                seen.add(pin)
+                pins.append(pin)
+
+    if not pins:
+        raise ValueError("Daftar --gpio-pins tidak boleh kosong.")
+    return tuple(pins)
+
+
 def _extract_hostname(url_or_host: str) -> str:
     """Mengekstrak hostname murni dari URL (misal https://eu.thingsboard.cloud -> eu.thingsboard.cloud)."""
     cleaned = url_or_host.strip()
@@ -826,7 +998,7 @@ def _resolve_http_endpoint(
 
 def build_config(argv: Optional[list[str]] = None) -> AppConfig:
     parser = argparse.ArgumentParser(
-        description="Pembaca Sensor Suhu DS18B20 Raspberry Pi 4 (Non-GPIO 4) ke ThingsBoard"
+        description="Pembaca Sensor Suhu DS18B20 Multi-Port Raspberry Pi 4 ke ThingsBoard"
     )
     parser.add_argument(
         "--server-url",
@@ -869,6 +1041,19 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
             "Nomor BCM GPIO 1-Wire: 0 = auto-scan semua port aktif / tinggal colok "
             f"(default: {W1_GPIO_PIN}), atau isi nomor spesifik mis. 17"
         ),
+    )
+    parser.add_argument(
+        "--gpio-pins",
+        default=None,
+        help=(
+            "Daftar BCM GPIO yang otomatis diaktifkan saat Run, pisahkan koma/rentang "
+            "(contoh: 4,17,18,19 atau 4-6,12-13,16-27). Default mengikuti W1_GPIO_PINS."
+        ),
+    )
+    parser.add_argument(
+        "--no-auto-overlay",
+        action="store_true",
+        help="Nonaktifkan pengaktifan otomatis dtoverlay w1-gpio & modprobe w1-therm saat startup",
     )
     parser.add_argument(
         "--no-auto-pullup",
@@ -916,14 +1101,8 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
 
     args = parser.parse_args(argv)
 
-    if args.gpio_pin < 0 or args.gpio_pin > 27:
-        raise ValueError(f"--gpio-pin harus bernilai 0 (auto semua port) atau BCM 1..27, diterima: {args.gpio_pin}")
-
-    if args.gpio_pin == 4:
-        logger.warning(
-            "PERINGATAN: Anda memilih GPIO 4, padahal konfigurasi proyek ini ditujukan untuk "
-            "port SELAIN GPIO 4 (gunakan 0 untuk auto-scan semua port bebas)."
-        )
+    if args.gpio_pin < 0 or args.gpio_pin > 27 or args.gpio_pin in (1,):
+        raise ValueError(f"--gpio-pin harus bernilai 0 (auto semua port) atau BCM 2..27, diterima: {args.gpio_pin}")
 
     if args.protocol == "mqtt":
         raw_mqtt_target = args.host or THINGSBOARD_HOST or args.server_url
@@ -943,6 +1122,14 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
             force_tls=args.tls,
         )
 
+    if args.gpio_pins is not None:
+        resolved_gpio_pins = _parse_gpio_pins_csv(args.gpio_pins)
+    else:
+        resolved_gpio_pins = tuple(dict.fromkeys(int(p) for p in W1_GPIO_PINS))
+        for pin in resolved_gpio_pins:
+            if pin < 2 or pin > 27:
+                raise ValueError(f"Pin {pin} di W1_GPIO_PINS tidak valid (gunakan BCM 2..27).")
+
     return AppConfig(
         server_url=args.server_url,
         host=resolved_host,
@@ -956,6 +1143,8 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         simulate=args.simulate,
         dry_run=args.dry_run,
         once=args.once,
+        gpio_pins=resolved_gpio_pins,
+        auto_overlay=AUTO_ENABLE_W1_OVERLAY and not args.no_auto_overlay,
         auto_pullup=AUTO_PULL_UP_IDLE_PORTS and not args.no_auto_pullup,
         auto_install_mqtt=AUTO_INSTALL_PAHO_MQTT and not args.no_auto_install,
         auto_fallback_http=AUTO_FALLBACK_HTTP and not args.no_http_fallback,
@@ -1025,6 +1214,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
 
     if not config.simulate:
+        if config.auto_overlay:
+            target_overlay_pins = (
+                (config.gpio_pin,) if config.gpio_pin > 0 else config.gpio_pins
+            )
+            newly_activated = ensure_w1_kernel_overlays(target_pins=target_overlay_pins)
+        else:
+            newly_activated = []
+
         masters = discover_w1_masters()
         active_pins = [m.gpio_pin for m in masters if m.gpio_pin is not None]
         if active_pins:
@@ -1040,6 +1237,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "Internal pull-up (~50k) diaktifkan pada semua port 1-Wire kosong (%s)",
                         pullup_cmd,
                     )
+
+        if newly_activated and not discover_ds18_sensors():
+            logger.info("Menunggu inisialisasi bus 1-Wire pada port yang baru diaktifkan...")
+            scan_deadline = time.monotonic() + 1.8
+            while _RUNNING and time.monotonic() < scan_deadline:
+                if discover_ds18_sensors():
+                    break
+                time.sleep(0.2)
+
         sensors = discover_ds18_sensors()
         if sensors:
             logger.info("Sensor DS18x20 terdeteksi saat ini: %s", ", ".join(sensors))
