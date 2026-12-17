@@ -2,9 +2,10 @@
 .env
 *.local
 
-# Python virtual environments & cache
+# Python virtual environments, local vendor & cache
 venv/
 .venv/
+.vendor/
 ENV/
 __pycache__/
 *.py[cod]

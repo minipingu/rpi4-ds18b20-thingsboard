@@ -519,19 +519,13 @@ Jika Anda ingin ThingsBoard memunculkan alarm otomatis ketika suhu melampaui bat
 
 Proyek ini dirancang sederhana untuk keperluan belajar — **tidak memerlukan file `.env`**. Seluruh konfigurasi ThingsBoard dan sensor langsung ditulis pada variabel di bagian paling atas file [`ds18b20_thingsboard.py`](./ds18b20_thingsboard.py) dan siap dijalankan lewat **Thonny Python IDE** di Raspberry Pi 4.
 
-### 1. Instal Paket paho-mqtt untuk Thonny
+### 1. Paket paho-mqtt Otomatis Terinstal (Tanpa Install Manual)
 
-Pilih **salah satu** cara paling mudah berikut di Raspberry Pi 4:
-
-- **Cara Lewat Terminal Raspberry Pi (Paling Cepat untuk Thonny Bawaan OS):**
-  ```bash
-  sudo apt update
-  sudo apt install -y python3-paho-mqtt
-  ```
-- **Atau Langsung dari Menu Dalam Thonny IDE:**
-  1. Buka aplikasi **Thonny** (*Menu Raspberry -> Programming -> Thonny*).
-  2. Klik menu atas **Tools** -> **Manage packages...**
-  3. Ketik **`paho-mqtt`** di kotak pencarian -> klik **Search on PyPI** -> klik **Install**.
+Anda **tidak wajib** menginstal `paho-mqtt` secara manual lagi:
+- Saat klik tombol **Run (`▶`)** pertama kali, script otomatis menginstal `paho-mqtt` ke folder lokal `./.vendor` (`pip install --target ./.vendor paho-mqtt` — **tanpa `sudo`** dan **100% aman dari error PEP 668 `externally-managed-environment`** di Raspberry Pi OS Bookworm).
+- Jika modul `pip` belum tersedia di OS Lite, script mencoba fallback otomatis `sudo -n apt-get install -y python3-paho-mqtt`.
+- Jika Raspberry Pi sedang berada di jaringan LAN tertutup tanpa akses internet ke PyPI/APT, script otomatis beralih memakai protokol **HTTP/HTTPS** (`urllib.request` bawaan Python) sehingga pengiriman ke ThingsBoard tetap berjalan.
+- *(Opsional jika tetap ingin menginstal manual lebih dulu di sistem: `sudo apt update && sudo apt install -y python3-paho-mqtt`)*.
 
 ### 2. Edit Variabel ThingsBoard Langsung di Atas Kode
 
@@ -553,6 +547,8 @@ W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEM
 DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
+AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
+AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
 
 # Mode Belajar / Uji Coba di Thonny
 SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa sensor fisik
@@ -634,7 +630,7 @@ Lalu aktifkan dengan `sudo systemctl daemon-reload && sudo systemctl enable --no
 | Sensor terasa sangat panas saat disentuh | Kaki `VDD` dan `GND` terbalik pada kemasan TO-92 | **Segera cabut daya!** Cek kembali orientasi sisi datar sensor DS18B20: Kiri = `GND`, Tengah = `DQ`, Kanan = `VDD (3.3V)` |
 | Nilai suhu terbaca `85.0 °C` terus-menerus | Tegangan `VDD` sensor drop / kabel VCC putus sehingga masuk *parasitic power* tidak stabil | Cek sambungan kabel Merah dari `Pin 1 (3.3V)` ke kaki `VDD` sensor |
 | Error `Gagal autentikasi/koneksi MQTT (reason_code=4 atau 5)` | `THINGSBOARD_TOKEN` salah atau server di kode berbeda dengan tempat akun dibuat (mis. EU vs US vs Demo) | Cek URL dashboard ThingsBoard Anda lalu sesuaikan `THINGSBOARD_HOST` & `THINGSBOARD_TOKEN` di bagian atas `ds18b20_thingsboard.py` |
-| Error `Paket 'paho-mqtt' belum terinstal` di Thonny | Paket `paho-mqtt` belum terpasang di interpreter Python Thonny | Di Thonny klik **Tools -> Manage packages -> `paho-mqtt` -> Install**, atau jalankan `sudo apt install -y python3-paho-mqtt` |
+| Muncul pesan `Auto-install 'paho-mqtt' tidak berhasil -> Otomatis beralih ke protokol HTTP/HTTPS` | Raspberry Pi tidak memiliki akses internet ke PyPI/APT saat pertama kali dijalankan | Data **tetap terkirim** lewat HTTP/HTTPS; jika butuh MQTT di jaringan offline, instal sekali saat ada internet: `sudo apt install -y python3-paho-mqtt` |
 | Koneksi MQTT *timeout* padahal internet aktif | Jaringan Wi-Fi kampus/sekolah memblokir port TCP `1883` | Ubah `THINGSBOARD_PROTOCOL = "http"` di bagian atas `ds18b20_thingsboard.py` (otomatis memakai HTTPS port `443`) |
 
 ---

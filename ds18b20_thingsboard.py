@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib
 import json
 import logging
 import os
@@ -96,6 +97,8 @@ W1_GPIO_PIN = 0                                              # 0 = Auto-scan SEM
 DS18_SENSOR_ID = ""                                          # Kosongkan ("") agar semua sensor 28-xxxx di port mana pun terdeteksi otomatis
 READ_INTERVAL = 5.0                                          # Jeda pembacaan & pengiriman suhu (detik)
 AUTO_PULL_UP_IDLE_PORTS = True                               # Aktifkan internal pull-up (~50k) di port kosong agar bebas ghost device 00-xxxx
+AUTO_INSTALL_PAHO_MQTT = True                                # True = auto-install paho-mqtt ke ./.vendor jika belum ada (aman PEP 668, tanpa sudo)
+AUTO_FALLBACK_HTTP = True                                    # True = otomatis beralih ke HTTP/HTTPS jika auto-install paho-mqtt gagal
 
 # Mode Belajar / Uji Coba di Thonny (ubah ke True jika ingin mengetes bertahap)
 SIMULATE_MODE = False                                        # True = kirim suhu simulasi tanpa perlu sensor fisik
@@ -153,6 +156,9 @@ class AppConfig:
     dry_run: bool
     once: bool
     auto_pullup: bool = True
+    auto_install_mqtt: bool = True
+    auto_fallback_http: bool = True
+    explicit_host: Optional[str] = None
 
 
 class DS18SensorError(RuntimeError):
@@ -463,6 +469,139 @@ def read_ds18_temperature_c(
     return first.sensor_id, first.temperature_c
 
 
+def _candidate_vendor_dirs() -> list[Path]:
+    candidates: list[Path] = []
+    try:
+        candidates.append(Path(__file__).resolve().parent / ".vendor")
+    except OSError:
+        pass
+    try:
+        candidates.append(Path.home() / ".cache" / "rpi4-ds18b20-thingsboard" / "vendor")
+    except RuntimeError:
+        pass
+    return candidates
+
+
+def _activate_existing_vendor_dirs() -> None:
+    for vendor_dir in _candidate_vendor_dirs():
+        if vendor_dir.is_dir():
+            vendor_str = str(vendor_dir)
+            if vendor_str not in sys.path:
+                sys.path.insert(0, vendor_str)
+
+
+def _select_writable_vendor_dir() -> Path:
+    candidates = _candidate_vendor_dirs()
+    for vendor_dir in candidates:
+        parent = vendor_dir if vendor_dir.is_dir() else vendor_dir.parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            if os.access(parent, os.W_OK):
+                return vendor_dir
+        except OSError:
+            continue
+    return Path.cwd() / ".vendor"
+
+
+def _clear_partial_paho_modules() -> None:
+    for mod_name in [key for key in sys.modules if key == "paho" or key.startswith("paho.")]:
+        sys.modules.pop(mod_name, None)
+    importlib.invalidate_caches()
+
+
+def ensure_paho_mqtt_module(auto_install: bool = True) -> Any:
+    """
+    Memuat modul `paho.mqtt.client`. Jika belum terpasang dan `auto_install=True`,
+    menginstal otomatis secara aman:
+      1) `python -m pip install --target <.vendor> paho-mqtt` (tanpa sudo & lolos PEP 668 Bookworm).
+      2) Fallback Linux non-interaktif `sudo -n apt-get install -y python3-paho-mqtt`.
+    """
+    _activate_existing_vendor_dirs()
+    try:
+        import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
+        return mqtt
+    except ImportError as initial_exc:
+        if not auto_install:
+            raise RuntimeError(
+                "Paket 'paho-mqtt' belum terinstal (auto-install dinonaktifkan). "
+                "Aktifkan AUTO_INSTALL_PAHO_MQTT = True atau ubah THINGSBOARD_PROTOCOL = 'http'."
+            ) from initial_exc
+
+    errors: list[str] = []
+    vendor_dir = _select_writable_vendor_dir()
+    logger.info(
+        "Paket 'paho-mqtt' belum terpasang. Menginstal otomatis ke '%s' (tanpa sudo, aman PEP 668)...",
+        vendor_dir,
+    )
+    try:
+        pip_proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--quiet",
+                "--disable-pip-version-check",
+                "--no-input",
+                "--target",
+                str(vendor_dir),
+                "paho-mqtt",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=90.0,
+        )
+        if pip_proc.returncode == 0:
+            vendor_str = str(vendor_dir)
+            if vendor_str not in sys.path:
+                sys.path.insert(0, vendor_str)
+            _clear_partial_paho_modules()
+            import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
+            logger.info("Berhasil menginstal otomatis 'paho-mqtt' ke '%s'.", vendor_dir)
+            return mqtt
+        pip_err = (pip_proc.stderr or pip_proc.stdout).strip().splitlines()
+        errors.append(f"pip: {pip_err[-1] if pip_err else f'exit={pip_proc.returncode}'}")
+    except (OSError, subprocess.SubprocessError, ImportError) as exc:
+        errors.append(f"pip: {exc}")
+
+    if sys.platform.startswith("linux") and shutil.which("apt-get"):
+        is_root = getattr(os, "geteuid", lambda: -1)() == 0
+        apt_cmd: Optional[list[str]] = None
+        if is_root:
+            apt_cmd = ["apt-get", "install", "-y", "python3-paho-mqtt"]
+        elif shutil.which("sudo"):
+            apt_cmd = ["sudo", "-n", "apt-get", "install", "-y", "python3-paho-mqtt"]
+
+        if apt_cmd is not None:
+            logger.info("Mencoba fallback instalasi otomatis via '%s'...", " ".join(apt_cmd))
+            try:
+                apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+                apt_proc = subprocess.run(
+                    apt_cmd,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    env=apt_env,
+                    timeout=90.0,
+                )
+                if apt_proc.returncode == 0:
+                    dist_pkgs = "/usr/lib/python3/dist-packages"
+                    if os.path.isdir(dist_pkgs) and dist_pkgs not in sys.path:
+                        sys.path.append(dist_pkgs)
+                    _clear_partial_paho_modules()
+                    import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
+                    logger.info("Berhasil menginstal otomatis 'python3-paho-mqtt' via apt-get.")
+                    return mqtt
+                apt_err = (apt_proc.stderr or apt_proc.stdout).strip().splitlines()
+                errors.append(f"apt-get: {apt_err[-1] if apt_err else f'exit={apt_proc.returncode}'}")
+            except (OSError, subprocess.SubprocessError, ImportError) as exc:
+                errors.append(f"apt-get: {exc}")
+
+    detail = "; ".join(errors) if errors else "installer tidak tersedia"
+    raise RuntimeError(f"Auto-install 'paho-mqtt' tidak berhasil ({detail})")
+
+
 class ThingsBoardPublisher:
     """Pengirim telemetri ke ThingsBoard menggunakan MQTT atau HTTP REST API."""
 
@@ -493,15 +632,31 @@ class ThingsBoardPublisher:
         else:
             raise ValueError(f"Protokol tidak didukung: {self.config.protocol}")
 
+    def _activate_http_fallback(self, reason: str) -> None:
+        http_host, http_port, http_tls = _resolve_http_endpoint(
+            server_url=self.config.server_url,
+            explicit_host=self.config.explicit_host,
+            explicit_port=None,
+            force_tls=self.config.use_tls,
+        )
+        self.config.protocol = "http"
+        self.config.host = http_host
+        self.config.port = http_port
+        self.config.use_tls = http_tls
+        logger.warning(
+            "%s -> Otomatis beralih ke protokol HTTP/HTTPS (%s/api/v1/<TOKEN>/telemetry) tanpa paket tambahan.",
+            reason,
+            self._build_http_base_url(),
+        )
+
     def _connect_mqtt(self) -> None:
         try:
-            import paho.mqtt.client as mqtt  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise RuntimeError(
-                "Paket 'paho-mqtt' belum terinstal. Di Thonny: klik menu Tools -> Manage packages -> "
-                "cari 'paho-mqtt' -> Install (atau di terminal: sudo apt install -y python3-paho-mqtt), "
-                "atau ubah THINGSBOARD_PROTOCOL = 'http'."
-            ) from exc
+            mqtt = ensure_paho_mqtt_module(auto_install=self.config.auto_install_mqtt)
+        except RuntimeError as exc:
+            if self.config.auto_fallback_http:
+                self._activate_http_fallback(str(exc))
+                return
+            raise
 
         pin_suffix = f"gpio{self.config.gpio_pin}" if self.config.gpio_pin > 0 else "multiport"
         # Kompatibel penuh dengan paho-mqtt v2.x maupun v1.x
@@ -642,6 +797,33 @@ def _extract_hostname(url_or_host: str) -> str:
     return cleaned.split("/")[0].split(":")[0]
 
 
+def _resolve_http_endpoint(
+    server_url: str,
+    explicit_host: Optional[str] = None,
+    explicit_port: Optional[int] = None,
+    force_tls: bool = False,
+) -> tuple[str, int, bool]:
+    """Menentukan tuple `(host, port, use_tls)` untuk endpoint HTTP/HTTPS ThingsBoard."""
+    target_url = explicit_host if (explicit_host and "://" in explicit_host) else server_url
+    parsed_url = (
+        urllib.parse.urlsplit(target_url)
+        if "://" in target_url
+        else urllib.parse.urlsplit(f"{'https' if force_tls else 'http'}://{target_url}")
+    )
+    url_is_https = parsed_url.scheme.lower() == "https"
+    if explicit_host and "://" not in explicit_host:
+        resolved_host = _extract_hostname(explicit_host)
+        use_tls = force_tls
+        default_http_port = 443 if use_tls else 8080
+    else:
+        resolved_host = parsed_url.hostname or _extract_hostname(target_url)
+        use_tls = force_tls or url_is_https
+        default_http_port = parsed_url.port or (443 if use_tls else 80)
+
+    resolved_port = explicit_port if explicit_port is not None else default_http_port
+    return resolved_host, resolved_port, use_tls
+
+
 def build_config(argv: Optional[list[str]] = None) -> AppConfig:
     parser = argparse.ArgumentParser(
         description="Pembaca Sensor Suhu DS18B20 Raspberry Pi 4 (Non-GPIO 4) ke ThingsBoard"
@@ -694,6 +876,16 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         help="Nonaktifkan pengaktifan internal pull-up (~50k) otomatis pada port 1-Wire yang kosong",
     )
     parser.add_argument(
+        "--no-auto-install",
+        action="store_true",
+        help="Nonaktifkan auto-install paket paho-mqtt saat belum terpasang",
+    )
+    parser.add_argument(
+        "--no-http-fallback",
+        action="store_true",
+        help="Jangan otomatis beralih ke protokol HTTP/HTTPS jika instalasi paho-mqtt gagal",
+    )
+    parser.add_argument(
         "--sensor-id",
         default=DS18_SENSOR_ID.strip() or None,
         help="ID sensor spesifik (contoh: 28-01204f8a9b1c). Kosongkan untuk auto-detect.",
@@ -744,24 +936,12 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         else:
             resolved_port = THINGSBOARD_MQTT_PORT
     else:
-        # Protokol HTTP / HTTPS: ambil skema, host, dan port otomatis dari THINGSBOARD_SERVER_URL
-        target_url = args.host if (args.host and "://" in args.host) else args.server_url
-        parsed_url = (
-            urllib.parse.urlsplit(target_url)
-            if "://" in target_url
-            else urllib.parse.urlsplit(f"{'https' if args.tls else 'http'}://{target_url}")
+        resolved_host, resolved_port, use_tls = _resolve_http_endpoint(
+            server_url=args.server_url,
+            explicit_host=args.host,
+            explicit_port=args.port,
+            force_tls=args.tls,
         )
-        url_is_https = parsed_url.scheme.lower() == "https"
-        if args.host and "://" not in args.host:
-            resolved_host = _extract_hostname(args.host)
-            use_tls = args.tls
-            default_http_port = 443 if use_tls else 8080
-        else:
-            resolved_host = parsed_url.hostname or _extract_hostname(target_url)
-            use_tls = args.tls or url_is_https
-            default_http_port = parsed_url.port or (443 if use_tls else 80)
-
-        resolved_port = args.port if args.port is not None else default_http_port
 
     return AppConfig(
         server_url=args.server_url,
@@ -777,6 +957,9 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
         dry_run=args.dry_run,
         once=args.once,
         auto_pullup=AUTO_PULL_UP_IDLE_PORTS and not args.no_auto_pullup,
+        auto_install_mqtt=AUTO_INSTALL_PAHO_MQTT and not args.no_auto_install,
+        auto_fallback_http=AUTO_FALLBACK_HTTP and not args.no_http_fallback,
+        explicit_host=args.host,
     )
 
 
