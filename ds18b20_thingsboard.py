@@ -82,8 +82,8 @@ from typing import Any, Optional, Sequence
 
 THINGSBOARD_HOST = "mqtt.eu.thingsboard.cloud"               # Host MQTT ThingsBoard (Default: Server EU)
 THINGSBOARD_SERVER_URL = "https://eu.thingsboard.cloud"      # URL Server ThingsBoard (Default: Server EU)
-THINGSBOARD_TOKEN = "4quvxY7kW1Jy8uQNadOq"  # <-- WAJIB GANTI dengan Access Token Device Anda
-SUDO_PASSWORD = ""                                           # <-- Isi password login Raspberry Pi jika sudo butuh password
+THINGSBOARD_TOKEN = "thingsboard_token_123"  # <-- WAJIB GANTI dengan Access Token Device Anda
+SUDO_PASSWORD = "12345678"                                           # <-- Isi password login Raspberry Pi jika sudo butuh password
 THINGSBOARD_PROTOCOL = "mqtt"                                # Pilihan protokol: "mqtt" (default) atau "http"
 THINGSBOARD_MQTT_PORT = 1883                                 # Port MQTT: 1883 (standar) atau 8883 (jika TLS=True)
 THINGSBOARD_USE_TLS = False                                  # Ubah ke True jika memakai MQTTS port 8883
