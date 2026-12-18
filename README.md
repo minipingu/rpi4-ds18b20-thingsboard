@@ -459,21 +459,22 @@ Proyek ini secara default sudah dikonfigurasi menggunakan server **ThingsBoard C
 
 ### 4. Verifikasi Data Masuk di Latest Telemetry
 
-Setelah script Python dijalankan di Thonny (lihat bagian [Menjalankan Kode di Thonny IDE](#menjalankan-kode-di-thonny-ide-tanpa-file-env) di bawah), script hanya mengirimkan telemetri suhu derajat Celcius yang bersih ke ThingsBoard:
+Setelah script Python dijalankan di Thonny (lihat bagian [Menjalankan Kode di Thonny IDE](#menjalankan-kode-di-thonny-ide-tanpa-file-env) di bawah), script hanya mengirimkan telemetri suhu derajat Celcius dan Fahrenheit yang bersih ke ThingsBoard:
 
 ```json
 {
-  "temperature_c": 28.38
+  "temperature_c": 28.38,
+  "temperature_f": 83.08
 }
 ```
 
-*(Jika Anda mencolok lebih dari 1 sensor DS18B20 secara bersamaan, sensor berikutnya otomatis dikirim sebagai `temperature_2_c`, `temperature_3_c`, dst. dalam derajat Celcius saja tanpa mengotori telemetri dengan metadata pin/ID).*
+*(Jika Anda mencolok lebih dari 1 sensor DS18B20 secara bersamaan, sensor berikutnya otomatis dikirim sebagai `temperature_2_c`, `temperature_2_f`, dst. tanpa mengotori telemetri dengan metadata pin/ID).*
 
 Untuk memastikan data sudah masuk ke ThingsBoard:
 
 1. Buka kembali **Entities** -> **Devices** -> klik **`RPi4-DS18B20-GPIO17`**.
 2. Buka tab **Latest telemetry**.
-3. Anda akan melihat *key* **`temperature_c`** (suhu dalam `°C`) muncul dan diperbarui setiap beberapa detik.
+3. Anda akan melihat *key* **`temperature_c`** (`°C`) dan **`temperature_f`** (`°F`) muncul dan diperbarui setiap beberapa detik.
 
 ### 5. Membuat Dashboard Grafik dan Gauge Real-Time
 

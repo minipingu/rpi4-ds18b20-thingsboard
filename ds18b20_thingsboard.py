@@ -1567,15 +1567,19 @@ def build_config(argv: Optional[list[str]] = None) -> AppConfig:
 
 def build_telemetry_payload(readings: list[SensorReading], fallback_pin: int = 0) -> dict[str, Any]:
     """
-    Menyusun payload JSON ThingsBoard yang bersih — hanya mengirim nilai suhu dalam derajat Celcius.
+    Menyusun payload JSON ThingsBoard yang bersih — hanya mengirim nilai suhu dalam
+    derajat Celcius (`temperature_c`) dan Fahrenheit (`temperature_f`).
     """
     _ = fallback_pin
+    primary_c = readings[0].temperature_c
     telemetry: dict[str, Any] = {
-        "temperature_c": round(readings[0].temperature_c, 2),
+        "temperature_c": round(primary_c, 2),
+        "temperature_f": round((primary_c * 9.0 / 5.0) + 32.0, 2),
     }
     if len(readings) > 1:
         for idx, item in enumerate(readings[1:], start=2):
             telemetry[f"temperature_{idx}_c"] = round(item.temperature_c, 2)
+            telemetry[f"temperature_{idx}_f"] = round((item.temperature_c * 9.0 / 5.0) + 32.0, 2)
     return telemetry
 
 
