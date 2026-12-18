@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+Kode Raspi Connect(2) : rpuak_34BPR7z6MEVyqmP3CE2RN5JR
 Raspberry Pi 4 - DS18B20 Multi-Port 1-Wire (Tinggal Colok) ke ThingsBoard (Thonny Ready)
 ========================================================================================
 Membaca satu atau banyak sensor suhu keluarga DS18 (DS18B20 / DS18S20 / DS1822 / DS1825)
