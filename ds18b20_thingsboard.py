@@ -621,7 +621,17 @@ def prepare_fast_hotplug_sysfs(sudo_password: str = "", base_dir: str = W1_BASE_
             sudo_password=sudo_password,
             timeout=5.0,
         )
-        return proc.returncode == 0
+        if proc.returncode == 0 and all(os.access(path_str, os.W_OK) for path_str in targets):
+            return True
+        err_text = (proc.stderr or proc.stdout).strip()
+        if "password is required" in err_text.lower() or "terminal is required" in err_text.lower():
+            logger.warning(
+                "Mode pindah port instan butuh izin tulis sysfs (sudo meminta password) -> "
+                "isi variabel SUDO_PASSWORD di atas kode agar pindah port cukup ~1 detik."
+            )
+        elif err_text:
+            logger.warning("Gagal menyiapkan fast hotplug sysfs: %s", err_text)
+        return False
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -739,6 +749,21 @@ def discover_ds18_sensors(base_dir: str = W1_BASE_DIR) -> list[str]:
     return sensors
 
 
+def _is_all_zero_w1_scratchpad(content: str) -> bool:
+    """
+    Mendeteksi pembacaan palsu `00 00 00 00 00 00 00 00 00 : crc=00 YES` + `t=0`
+    yang muncul di kernel `w1_therm` ketika jalur DATA (sering terjadi di GPIO 4)
+    berada pada level LOW / floating setelah sensor dicabut.
+    Pada sensor DS18 asli, byte konfigurasi/reserved scratchpad tidak pernah seluruhnya 0x00.
+    """
+    lines = [line.strip() for line in content.strip().splitlines() if line.strip()]
+    if not lines:
+        return False
+    hex_part = lines[0].split(":", 1)[0].strip()
+    tokens = hex_part.split()
+    return len(tokens) >= 8 and all(tok == "00" for tok in tokens)
+
+
 def parse_w1_slave_content(content: str) -> float:
     """
     Mem-parsing isi file `/sys/bus/w1/devices/<sensor_id>/w1_slave`.
@@ -750,6 +775,11 @@ def parse_w1_slave_content(content: str) -> float:
     lines = [line.strip() for line in content.strip().splitlines() if line.strip()]
     if len(lines) < 2:
         raise DS18SensorError(f"Format data w1_slave tidak lengkap: {content!r}")
+
+    if _is_all_zero_w1_scratchpad(content):
+        raise DS18SensorError(
+            "Sensor tidak merespons / jalur DATA LOW (scratchpad 00 semua -> palsu 0.00°C)."
+        )
 
     if not lines[0].endswith("YES"):
         raise DS18SensorError(f"Validasi CRC 1-Wire gagal (cek kabel/resistor 4.7k): {lines[0]}")
@@ -792,6 +822,11 @@ def _read_single_slave_temp_c(
                     )
                 time.sleep(0.06)
                 continue
+            if _is_all_zero_w1_scratchpad(raw_text):
+                raise DS18DisconnectedError(
+                    target_id,
+                    f"Sensor {target_id} terputus dari port lama (scratchpad 00 semua / palsu 0.00°C).",
+                )
             return parse_w1_slave_content(raw_text)
         except DS18DisconnectedError:
             raise
